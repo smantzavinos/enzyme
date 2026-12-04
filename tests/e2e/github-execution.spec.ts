@@ -1,0 +1,258 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { expect, test } from '@playwright/test';
+import {
+  createDefaultMockGitHubState,
+  startMockGitHubHttpServer,
+  type MockGitHubState
+} from '../fixtures/mock-github-server';
+
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected an API object.');
+  return value as Record<string, unknown>;
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolveReady, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolveReady());
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Could not acquire free port.');
+  await new Promise<void>((resolveClosed) => server.close(() => resolveClosed()));
+  return address.port;
+}
+
+async function waitForHttp(url: string, child: ChildProcess, logs: { text: string }): Promise<void> {
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    if (child.exitCode !== null) {
+      throw new Error(`Enzyme test server exited prematurely (${child.exitCode}).\n${logs.text}`);
+    }
+    try {
+      const response = await fetch(url);
+      if (response.ok) return;
+    } catch {
+      // keep polling until server listens
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`Timed out waiting for ${url}.\n${logs.text}`);
+}
+
+async function stopChild(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode !== null || child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, 'SIGTERM');
+  } catch {
+    child.kill('SIGTERM');
+  }
+  await Promise.race([new Promise((r) => child.once('exit', r)), new Promise((r) => setTimeout(r, 3_000))]);
+}
+
+let tempDir: string;
+let mockState: MockGitHubState;
+let mockServer: { url: string; close: () => Promise<void> };
+let appChild: ChildProcess | undefined;
+let appBaseUrl: string;
+
+test.beforeAll(async () => {
+  tempDir = await mkdtemp(join(tmpdir(), 'enzyme-gh-e2e-'));
+  mockState = createDefaultMockGitHubState(new Date().toISOString());
+  mockServer = await startMockGitHubHttpServer(mockState);
+
+  const port = await freePort();
+  appBaseUrl = `http://127.0.0.1:${port}`;
+  const builtEntry = resolve(process.cwd(), 'build/index.js');
+  const useBuilt = existsSync(builtEntry);
+  const cmd = useBuilt ? process.execPath : 'pnpm';
+  const args = useBuilt
+    ? [resolve(process.cwd(), 'scripts/start.js')]
+    : ['exec', 'vite', 'dev', '--host', '127.0.0.1', '--port', String(port)];
+
+  const logs = { text: '' };
+  appChild = spawn(cmd, args, {
+    cwd: process.cwd(),
+    detached: true,
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      ENZYME_DATA_FILE: join(tempDir, 'project.json'),
+      ENZYME_GITHUB_TOKEN: mockState.token,
+      ENZYME_GITHUB_API_URL: mockServer.url,
+      ENZYME_JIRA_BASE_URL: '',
+      ENZYME_JIRA_PAT: ''
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  appChild.stdout?.on('data', (chunk: Buffer) => (logs.text += chunk.toString()));
+  appChild.stderr?.on('data', (chunk: Buffer) => (logs.text += chunk.toString()));
+
+  await waitForHttp(`${appBaseUrl}/api/github/status`, appChild, logs);
+});
+
+test.afterAll(async () => {
+  await stopChild(appChild);
+  await mockServer?.close();
+  if (tempDir) await rm(tempDir, { recursive: true, force: true });
+});
+
+test('GitHub Planning & Execution end-to-end across UC-1 through UC-6', async ({ page }) => {
+  // Seed a clean project with two people and three WBS items via the authoritative REST API
+  const filename = 'gh-e2e.json';
+  const createRes = await page.request.post(`${appBaseUrl}/api/projects`, {
+    data: { operation: 'create', filename, title: 'Q3 Platform Execution' }
+  });
+  expect(createRes.status()).toBe(201);
+
+  const loaded = record(await (await page.request.get(`${appBaseUrl}/api/project?project=${filename}`)).json());
+  if (typeof loaded.revision !== 'string') throw new Error('Missing revision');
+
+  const createAdaRes = await page.request.post(`${appBaseUrl}/api/project?project=${filename}`, {
+    data: { expectedRevision: loaded.revision, command: { type: 'create-person', name: 'Ada Lovelace' } }
+  });
+  expect(createAdaRes.status()).toBe(200);
+  const afterAda = record(await createAdaRes.json());
+
+  const createGraceRes = await page.request.post(`${appBaseUrl}/api/project?project=${filename}`, {
+    data: { expectedRevision: afterAda.revision, command: { type: 'create-person', name: 'Grace Hopper' } }
+  });
+  expect(createGraceRes.status()).toBe(200);
+  const afterGrace = record(await createGraceRes.json());
+  const graceId = typeof afterGrace.affectedItemId === 'string' ? afterGrace.affectedItemId : '';
+  expect(graceId).toBeTruthy();
+
+  const batchRes = await page.request.post(`${appBaseUrl}/api/commands?project=${filename}`, {
+    data: {
+      expectedRevision: afterGrace.revision,
+      commands: [
+        { as: 'sso', command: { type: 'create-first', title: 'Unified SSO Auth', durationDays: 5 } },
+        {
+          as: 'drift',
+          command: { type: 'create-sibling', targetId: '$sso', title: 'Legacy Audit Cleanup', durationDays: 2 }
+        },
+        {
+          as: 'native',
+          command: { type: 'create-sibling', targetId: '$drift', title: 'Datacenter Rack Setup', durationDays: 3 }
+        },
+        { command: { type: 'set-item-assignees', targetId: '$native', assigneeIds: [graceId] } },
+        { command: { type: 'set-item-percent-complete', targetId: '$native', percentComplete: 35 } }
+      ]
+    }
+  });
+  expect(batchRes.status()).toBe(200);
+
+  // Navigate to the seeded project
+  await page.goto(`${appBaseUrl}/?project=${filename}`);
+  await expect(page.getByText('Unified SSO Auth').first()).toBeVisible();
+
+  // --- UC-1: Configure GitHub Project Scope & Roster Handles ---
+  await page.getByRole('button', { name: 'GitHub', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'GitHub integration' })).toBeVisible();
+  await page.getByLabel('GitHub organization').fill('acme');
+  await page.getByRole('button', { name: 'Discover projects' }).click();
+  const fixVersionSelect = page.getByRole('combobox', { name: 'Active release Fix Version' });
+  await expect(fixVersionSelect).toBeVisible();
+  await page.getByRole('combobox', { name: 'Default tracking repository' }).selectOption('acme/platform');
+  await fixVersionSelect.selectOption('v2.4');
+  await page.getByRole('button', { name: 'Save GitHub settings' }).click();
+  await expect(page.getByText('GitHub integration settings saved.')).toBeVisible();
+
+  await page.getByLabel('GitHub handle for Ada Lovelace').fill('@ada');
+  await page.getByRole('button', { name: 'Save', exact: true }).first().click();
+  await expect(page.getByText('@ada', { exact: true })).toBeVisible();
+
+  await page.getByLabel('GitHub handle for Grace Hopper').fill('grace');
+  await page.getByRole('button', { name: 'Save', exact: true }).nth(1).click();
+  await expect(page.getByText('@grace', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Close dialog' }).click();
+
+  // --- UC-2: Link existing issues (#10 to SSO, #12 to Drift) & Create-and-Link a new issue ---
+  const ghInput = page.getByLabel('Link GitHub issue');
+  await ghInput.fill('#10');
+  await page.getByRole('button', { name: 'Link issue', exact: true }).click();
+  await expect(page.getByText('acme/platform#10')).toBeVisible();
+
+  // Refresh live overlay & verify cross-repo PR summary
+  await page
+    .getByRole('button', { name: /Refresh GitHub/i })
+    .first()
+    .click();
+  await expect(page.getByText('Unified SSO authentication')).toBeVisible();
+  await expect(page.getByText(/1\/2 PRs merged/)).toBeVisible();
+
+  // Create-and-link a new tracking issue from Enzyme
+  await page.getByRole('button', { name: 'Create issue', exact: true }).click();
+  await page.getByLabel('Title', { exact: true }).fill('SSO token rotation audit');
+  await page.getByRole('button', { name: 'Create & link', exact: true }).click();
+  await expect(page.getByText('acme/platform#15')).toBeVisible();
+
+  // Link #12 (v2.5 drift) to Legacy Audit Cleanup
+  await page.getByRole('treeitem', { name: /Legacy Audit Cleanup/ }).click();
+  await page.getByLabel('Link GitHub issue').fill('#12');
+  await page.getByRole('button', { name: 'Link issue', exact: true }).click();
+  await expect(page.getByText('acme/platform#12')).toBeVisible();
+
+  // --- UC-3: Reconcile Plan Scope vs. GitHub Project ---
+  await page.getByRole('button', { name: 'Reconcile', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'GitHub scope reconciliation' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: /Tracked & In-Scope/i })).toBeVisible();
+  await expect(page.getByText('Billing webhook retry queue')).toBeVisible();
+
+  // Switch to Unclassified Queue tab and classify #14 (not yet in Project v2) to v2.4
+  await page.getByRole('tab', { name: /Unclassified/i }).click();
+  await expect(page.getByText('Untriaged tracking repo issue')).toBeVisible();
+  await page.getByRole('button', { name: 'Add to Project & classify' }).click();
+  await expect(page.getByText('Untriaged tracking repo issue')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close dialog' }).click();
+
+  // --- UC-4 & UC-5: Switch to Execution Workspace, mutate stages, inspect history, toggle native tasks ---
+  await page.getByRole('button', { name: 'Execution', exact: true }).click();
+  await expect(page.getByText('Unified SSO authentication')).toBeVisible();
+  await expect(page.getByText('Billing webhook retry queue')).toBeVisible();
+
+  // Move #11 from Ready -> In Progress
+  const select11 = page.getByLabel('Stage for acme/platform#11');
+  await expect(select11).toHaveValue('opt_ready');
+  await select11.selectOption('opt_in_progress');
+  await expect(page.getByLabel('Stage for acme/platform#11')).toHaveValue('opt_in_progress');
+
+  // Verify non-optimistic error handling when GitHub rejects a stage change
+  mockState.failNextMutation = 'Simulated permission error';
+  await page.getByLabel('Stage for acme/platform#11').selectOption('opt_done');
+  await expect(page.getByText(/Simulated permission error/)).toBeVisible();
+  await expect(page.getByLabel('Stage for acme/platform#11')).toHaveValue('opt_in_progress');
+
+  // Inspect Stage Transition History & Cross-Repo PRs on #10 (UC-5)
+  await page.getByRole('button', { name: 'Inspect history and PRs for acme/platform#10' }).click();
+  await expect(page.getByText(/Cross-Repository Pull Requests/i)).toBeVisible();
+  await expect(page.getByText('acme/auth-svc#41')).toBeVisible();
+  await expect(page.getByText('acme/ui-web#88')).toBeVisible();
+  await expect(page.getByText(/Ready → In Progress/)).toBeVisible();
+  await page.getByRole('button', { name: 'Close issue details' }).click();
+
+  // Toggle Active Native Tasks (FR-4.5) and verify Jump to Plan
+  await page.getByLabel('Include active native tasks').check();
+  await expect(page.getByText(/Datacenter Rack Setup/)).toBeVisible();
+
+  // --- UC-6: People & Activity ---
+  await page.getByRole('tab', { name: /People & Activity/i }).click();
+  await expect(page.getByText('Ada Lovelace')).toBeVisible();
+  await expect(page.getByText('Grace Hopper')).toBeVisible();
+  await expect(page.getByText(/Fix token refresh test/)).toBeVisible();
+  await page
+    .getByRole('button', { name: /Show 1 PR awaiting review/i })
+    .nth(1)
+    .click();
+  await expect(page.getByRole('link', { name: /acme\/ui-web#88 Wire SSO sign-/ })).toBeVisible();
+
+  // Switch back to Queue and jump to Plan from a native task
+  await page.getByRole('tab', { name: /Queue & Delivery/i }).click();
+  await page.getByRole('button', { name: 'Open in Plan' }).first().click();
+  await expect(page.getByRole('treeitem', { name: /Datacenter Rack Setup/ })).toBeVisible();
+});

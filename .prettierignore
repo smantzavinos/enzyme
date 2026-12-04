@@ -1,0 +1,13 @@
+.direnv/
+node_modules/
+.svelte-kit/
+.export-viewer/
+build/
+coverage/
+.playwright-data/
+playwright-report/
+test-results/
+docs/api-reference.md
+pnpm-lock.yaml
+data/*.json
+!data/example-project.json

@@ -1,0 +1,6 @@
+allowBuilds:
+  esbuild: true
+overrides:
+  acorn: 8.15.0
+  minimatch: 10.0.1
+  postcss: 8.5.6

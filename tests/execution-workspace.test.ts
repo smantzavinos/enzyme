@@ -1,0 +1,361 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import PlanView from '../src/lib/components/PlanView.svelte';
+import type { PlanApplication } from '../src/lib/plan-view';
+import type {
+  GitHubExecutionResponse,
+  GitHubIssueDetailsResponse,
+  GitHubPeopleSummaryResponse
+} from '../src/lib/github';
+import { applyCommand } from '../src/lib/server/project-service';
+import type { WbsCommand } from '../src/lib/commands';
+import type { WbsProject } from '../src/lib/wbs';
+
+function sampleProject(): WbsProject {
+  return {
+    $schema: 'urn:enzyme:schema:wbs:2',
+    schemaVersion: 2,
+    projectId: '11111111-1111-4111-8111-111111111111',
+    title: 'Release v2.4',
+    schedule: { startDate: '2026-08-03', workingWeekdays: [1, 2, 3, 4, 5], nonWorkingDates: [] },
+    people: [
+      { id: '22222222-2222-4222-8222-222222222222', name: 'Ada Lovelace', githubHandle: 'ada' },
+      { id: '33333333-3333-4333-8333-333333333333', name: 'Grace Hopper', githubHandle: 'grace' }
+    ],
+    github: {
+      org: 'acme',
+      projectId: 'PVT_acme_1',
+      projectNumber: 1,
+      projectTitle: 'Q3 Roadmap',
+      trackingRepo: 'acme/platform',
+      fixVersionFieldId: 'PVTSSF_fv',
+      fixVersionFieldName: 'Fix Version',
+      fixVersionFieldType: 'single-select',
+      activeFixVersion: 'v2.4'
+    },
+    items: [
+      {
+        id: '44444444-4444-4444-8444-444444444444',
+        title: 'SSO Auth',
+        durationDays: 3,
+        githubIssues: [{ repo: 'acme/platform', number: 10 }],
+        assigneeIds: ['22222222-2222-4222-8222-222222222222'],
+        dependencies: [],
+        children: []
+      },
+      {
+        id: '55555555-5555-4555-8555-555555555555',
+        title: 'Hardware rack cabling',
+        durationDays: 2,
+        percentComplete: 30,
+        assigneeIds: ['33333333-3333-4333-8333-333333333333'],
+        dependencies: [],
+        children: []
+      }
+    ]
+  };
+}
+
+function executionFixture(): Extract<GitHubExecutionResponse, { ok: true }> {
+  return {
+    ok: true,
+    projectId: '11111111-1111-4111-8111-111111111111',
+    revision: 'rev-1',
+    org: 'acme',
+    activeFixVersion: 'v2.4',
+    statusFieldId: 'PVTSSF_status',
+    statusOptions: [
+      { id: 'opt_ready', name: 'Ready' },
+      { id: 'opt_in_progress', name: 'In Progress' },
+      { id: 'opt_in_review', name: 'In Review' },
+      { id: 'opt_done', name: 'Done' }
+    ],
+    activeStatusNames: ['In Progress', 'In Review'],
+    doneStatusNames: ['Done'],
+    defaultDwellThresholdHours: 48,
+    items: [
+      {
+        issue: {
+          ref: { repo: 'acme/platform', number: 10 },
+          key: 'acme/platform#10',
+          url: 'https://github.com/acme/platform/issues/10',
+          title: 'Unified SSO authentication',
+          state: 'open',
+          assignees: ['ada'],
+          projectItemId: 'PVTI_10',
+          status: 'In Review',
+          statusOptionId: 'opt_in_review',
+          fixVersion: 'v2.4',
+          dwellHours: 60,
+          dwellEnteredAt: '2026-08-08T00:00:00Z',
+          stalled: true,
+          pullRequests: [
+            {
+              repo: 'acme/ui-web',
+              number: 88,
+              title: 'Wire SSO sign-in flow',
+              url: 'https://github.com/acme/ui-web/pull/88',
+              author: 'ada',
+              state: 'open',
+              checkState: 'failing',
+              reviewState: 'review-required',
+              requestedReviewers: ['grace'],
+              updatedAt: '2026-08-10T10:00:00Z'
+            }
+          ]
+        },
+        linkedWbsItems: [
+          {
+            itemId: '44444444-4444-4444-8444-444444444444',
+            number: '1',
+            title: 'SSO Auth',
+            labels: [],
+            missedDeadline: false
+          }
+        ]
+      }
+    ],
+    activeNativeTasks: [
+      {
+        itemId: '55555555-5555-4555-8555-555555555555',
+        number: '2',
+        title: 'Hardware rack cabling',
+        assigneeIds: ['33333333-3333-4333-8333-333333333333'],
+        labels: [],
+        percentComplete: 30,
+        startDate: '2026-08-03',
+        finishDate: '2026-08-04',
+        missedDeadline: false
+      }
+    ]
+  };
+}
+
+function createFakeApplication(initial: WbsProject): PlanApplication {
+  let current = structuredClone(initial);
+  let rev = 1;
+  const execData = executionFixture();
+
+  return {
+    async execute(command: WbsCommand) {
+      const applied = applyCommand(current, command);
+      if (!applied.ok) return { ok: false, error: { code: 'operation-rejected', message: applied.error } };
+      current = applied.value;
+      rev += 1;
+      return { ok: true, project: structuredClone(current), revision: `rev-${rev}` };
+    },
+    createProject: vi.fn(async () => ({ ok: true as const, project: 'new.json' })),
+    refreshJira: vi.fn(async () => ({
+      ok: true as const,
+      projectId: current.projectId,
+      revision: `rev-${rev}`,
+      results: {}
+    })),
+    loadSprints: vi.fn(async () => ({
+      ok: true as const,
+      projectId: current.projectId,
+      revision: `rev-${rev}`,
+      sprints: []
+    })),
+    loadSprintIssues: vi.fn(async () => ({
+      ok: true as const,
+      projectId: current.projectId,
+      revision: `rev-${rev}`,
+      sprintId: 1,
+      issues: []
+    })),
+    githubStatus: vi.fn(async () => ({ ok: true as const, configured: true })),
+    listOrgGitHubProjects: vi.fn(async (org: string) => ({ ok: true as const, org, projects: [], repos: [] })),
+    getGitHubProjectSchema: vi.fn(async (projectId: string) => ({ ok: true as const, projectId, fields: [] })),
+    refreshGitHub: vi.fn(async () => ({
+      ok: true as const,
+      projectId: current.projectId,
+      revision: `rev-${rev}`,
+      results: {}
+    })),
+    createAndLinkGitHubIssue: vi.fn(async () => ({ ok: false as const, error: { code: 'x', message: 'x' } })),
+    reconcileGitHub: vi.fn(async () => ({ ok: false as const, error: { code: 'x', message: 'x' } })),
+    updateGitHubFixVersion: vi.fn(async () => ({ ok: false as const, error: { code: 'x', message: 'x' } })),
+    loadGitHubExecution: vi.fn(async () => structuredClone(execData)),
+    updateGitHubStatus: vi.fn(
+      async (req: { repo: string; number: number; projectItemId?: string; statusOptionId: string }) => {
+        if (req.statusOptionId === 'opt_done') {
+          return {
+            ok: false as const,
+            error: { code: 'github-mutation-failed', message: 'Branch protection blocked' }
+          };
+        }
+        const nextOpt = execData.statusOptions.find((o) => o.id === req.statusOptionId)!;
+        return {
+          ok: true as const,
+          issue: {
+            ...execData.items[0].issue,
+            status: nextOpt.name,
+            statusOptionId: nextOpt.id,
+            dwellHours: 0,
+            stalled: false
+          }
+        };
+      }
+    ),
+    updateGitHubAssignees: vi.fn(async (req: { repo: string; number: number; assignees: string[] }) => ({
+      ok: true as const,
+      issue: { ...execData.items[0].issue, assignees: [...req.assignees] }
+    })),
+    loadGitHubIssueDetails: vi.fn(
+      async (): Promise<GitHubIssueDetailsResponse> => ({
+        ok: true,
+        issue: execData.items[0].issue,
+        transitions: [
+          {
+            fromStatus: 'Ready',
+            toStatus: 'In Progress',
+            changedAt: '2026-08-06T08:00:00Z',
+            actor: 'ada',
+            durationHours: 40
+          },
+          { fromStatus: 'In Progress', toStatus: 'In Review', changedAt: '2026-08-08T00:00:00Z', actor: 'ada' }
+        ],
+        pullRequests: execData.items[0].issue.pullRequests
+      })
+    ),
+    loadGitHubPeopleSummary: vi.fn(
+      async (since?: string, until?: string): Promise<GitHubPeopleSummaryResponse> => ({
+        ok: true,
+        projectId: current.projectId,
+        revision: `rev-${rev}`,
+        org: 'acme',
+        since: since ?? '2026-08-09T12:00:00Z',
+        until: until ?? '2026-08-10T12:00:00Z',
+        people: [
+          {
+            personId: '22222222-2222-4222-8222-222222222222',
+            name: 'Ada Lovelace',
+            githubHandle: 'ada',
+            activeIssues: execData.items,
+            activeNativeTasks: [],
+            reviewQueue: [],
+            stalledCount: 1,
+            activity: [
+              {
+                kind: 'commit-group',
+                id: 'ev-1',
+                actor: 'ada',
+                repo: 'acme/ui-web',
+                branch: 'feat/sso',
+                commitCount: 3,
+                latestMessage: 'Add OIDC callback route',
+                timestamp: '2026-08-10T09:00:00Z',
+                url: 'https://github.com/acme/ui-web/commit/abc'
+              }
+            ]
+          },
+          {
+            personId: '33333333-3333-4333-8333-333333333333',
+            name: 'Grace Hopper',
+            githubHandle: 'grace',
+            activeIssues: [],
+            activeNativeTasks: execData.activeNativeTasks,
+            reviewQueue: execData.items[0].issue.pullRequests,
+            stalledCount: 0,
+            activity: []
+          }
+        ],
+        unassigned: [],
+        teamActivity: [
+          {
+            kind: 'commit-group',
+            id: 'ev-1',
+            actor: 'ada',
+            repo: 'acme/ui-web',
+            branch: 'feat/sso',
+            commitCount: 3,
+            latestMessage: 'Add OIDC callback route',
+            timestamp: '2026-08-10T09:00:00Z',
+            url: 'https://github.com/acme/ui-web/commit/abc'
+          }
+        ]
+      })
+    ),
+    switchProject: vi.fn(),
+    reload: vi.fn(),
+    exportHtml: vi.fn(async () => {})
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.restoreAllMocks();
+});
+
+describe('Slice 2 Execution Workspace UI (UC-4 to UC-6)', () => {
+  it('switches to Execution, performs non-optimistic stage mutations & error revert, toggles native tasks, inspects history, and views People & Activity', async () => {
+    const project = sampleProject();
+    const application = createFakeApplication(project);
+
+    render(PlanView, {
+      data: {
+        ok: true,
+        project,
+        revision: 'rev-1',
+        projects: ['plan.json'],
+        selectedProject: 'plan.json'
+      },
+      application
+    });
+
+    // Switch to Execution workspace
+    await fireEvent.click(screen.getByRole('button', { name: 'Execution' }));
+    await waitFor(() => expect(screen.getByText('Unified SSO authentication')).toBeTruthy());
+    expect(screen.getByText(/2d 12h/)).toBeTruthy();
+
+    // Failed stage mutation must NOT optimistically mutate state and must show inline error
+    const stageSelect = screen.getByLabelText<HTMLSelectElement>('Stage for acme/platform#10');
+    expect(stageSelect.value).toBe('opt_in_review');
+    await fireEvent.change(stageSelect, { target: { value: 'opt_done' } });
+    await waitFor(() => expect(screen.getByText(/Branch protection blocked/)).toBeTruthy());
+    expect(stageSelect.value).toBe('opt_in_review');
+
+    // Successful stage mutation moves the item into the In Progress group from authoritative server response
+    await fireEvent.change(stageSelect, { target: { value: 'opt_in_progress' } });
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLSelectElement>('Stage for acme/platform#10').value).toBe('opt_in_progress')
+    );
+
+    // Inspect issue transition history + cross-repo PRs (UC-5)
+    await fireEvent.click(screen.getByRole('button', { name: /Inspect history and PRs/i }));
+    await waitFor(() => expect(screen.getByText(/Stage Transition History/i)).toBeTruthy());
+    expect(screen.getByText(/Ready → In Progress/)).toBeTruthy();
+    expect(screen.getByText(/acme\/ui-web#88/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close issue details' }));
+
+    // Toggle active native Enzyme tasks (FR-4.5)
+    await fireEvent.click(screen.getByLabelText('Include active native tasks'));
+    expect(screen.getByText(/WBS 2: Hardware rack cabling/)).toBeTruthy();
+
+    // Switch to People & Activity tab (UC-6)
+    await fireEvent.click(screen.getByRole('tab', { name: /People & Activity/i }));
+    await waitFor(() => expect(screen.getByText('Ada Lovelace')).toBeTruthy());
+    expect(screen.getByText(/Add OIDC callback route/)).toBeTruthy();
+
+    // Switching activity time-range preset re-fetches with the new window
+    await fireEvent.click(screen.getByRole('button', { name: 'Past 7d' }));
+    await waitFor(() => expect(application.loadGitHubPeopleSummary).toHaveBeenCalledTimes(2));
+  });
+
+  it('hides Execution workspace navigation in read-only offline viewer mode', () => {
+    const project = sampleProject();
+    render(PlanView, {
+      data: {
+        ok: true,
+        project,
+        revision: 'snap-1',
+        projects: [],
+        selectedProject: 'plan.json'
+      }
+    });
+
+    expect(screen.queryByRole('button', { name: 'Execution' })).toBeNull();
+  });
+});

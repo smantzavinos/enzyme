@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:enzyme:schema:wbs:2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "schemaVersion", "projectId", "title", "schedule", "items"],
+  "properties": {
+    "$schema": { "const": "urn:enzyme:schema:wbs:2" },
+    "schemaVersion": { "const": 2 },
+    "projectId": { "type": "string", "format": "uuid" },
+    "title": { "type": "string", "minLength": 1 },
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startDate", "workingWeekdays", "nonWorkingDates"],
+      "properties": {
+        "startDate": { "type": "string", "format": "date" },
+        "workingWeekdays": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 0, "maximum": 6 }
+        },
+        "nonWorkingDates": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "format": "date" }
+        }
+      }
+    },
+    "people": {
+      "type": "array",
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/person" }
+    },
+    "github": { "$ref": "#/$defs/githubConfig" },
+    "items": { "type": "array", "items": { "$ref": "#/$defs/item" } }
+  },
+  "$defs": {
+    "githubIssueReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "number"],
+      "properties": {
+        "repo": { "type": "string", "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$" },
+        "number": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "githubConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "org",
+        "projectId",
+        "projectNumber",
+        "trackingRepo",
+        "fixVersionFieldId",
+        "fixVersionFieldType",
+        "activeFixVersion"
+      ],
+      "properties": {
+        "org": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" },
+        "projectNumber": { "type": "integer", "minimum": 1 },
+        "projectTitle": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" },
+        "trackingRepo": { "type": "string", "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$" },
+        "activeRepos": {
+          "type": "array",
+          "maxItems": 30,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$" }
+        },
+        "fixVersionFieldId": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" },
+        "fixVersionFieldName": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" },
+        "fixVersionFieldType": { "enum": ["single-select", "text"] },
+        "activeFixVersion": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" },
+        "activeStatusNames": {
+          "type": "array",
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" }
+        },
+        "doneStatusNames": {
+          "type": "array",
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" }
+        },
+        "defaultDwellThresholdHours": { "type": "number", "exclusiveMinimum": 0 },
+        "stageDwellThresholdsHours": {
+          "type": "object",
+          "additionalProperties": { "type": "number", "exclusiveMinimum": 0 }
+        }
+      }
+    },
+    "dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["predecessorId", "type", "lagDays"],
+      "properties": {
+        "predecessorId": { "type": "string", "format": "uuid" },
+        "type": { "enum": ["finish-to-start", "start-to-start"] },
+        "lagDays": { "type": "number", "minimum": 0 }
+      }
+    },
+    "jiraReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issueKey"],
+      "properties": {
+        "issueKey": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*-[0-9]+$" }
+      }
+    },
+    "person": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" },
+        "githubHandle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 39,
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$"
+        }
+      }
+    },
+    "constraint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "date"],
+      "properties": {
+        "type": { "const": "start-no-earlier-than" },
+        "date": { "type": "string", "format": "date" }
+      }
+    },
+    "item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "durationDays", "dependencies", "children"],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "title": { "type": "string", "minLength": 1 },
+        "durationDays": { "type": "number", "minimum": 0 },
+        "labels": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "\\S" }
+        },
+        "jira": { "$ref": "#/$defs/jiraReference" },
+        "githubIssues": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/githubIssueReference" }
+        },
+        "dependencies": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/dependency" }
+        },
+        "constraint": { "$ref": "#/$defs/constraint" },
+        "deadline": { "type": "string", "format": "date" },
+        "percentComplete": { "type": "number", "minimum": 0, "maximum": 100 },
+        "assigneeIds": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": { "type": "string", "format": "uuid" }
+        },
+        "notes": { "type": "string", "minLength": 1, "maxLength": 4000, "pattern": "\\S" },
+        "children": { "type": "array", "items": { "$ref": "#/$defs/item" } }
+      }
+    }
+  }
+}

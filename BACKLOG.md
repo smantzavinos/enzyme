@@ -1,0 +1,42 @@
+# Backlog
+
+- [x] Add an automated formatter and formatting check to `pnpm run check`.
+- [x] Add Svelte rules and agent instructions to use proper Svelte 5 syntax and patterns.
+- [x] Add scheduling metadata and derive start and finish dates.
+- [x] Break the page UI into focused editor, calendar, planning, help, and confirmation components.
+- [x] Richer UI. More visually appealing. Simple, premium feel.
+- [x] Add dependency relationships between work items.
+- [x] WhichKey-style multi-key sequences.
+  - [x] Press `p` for a project menu and see available continuation keys; new actions can join this menu as project management expands.
+- [x] Press `d` for a dependency menu on the current task; type to search for an eligible predecessor and press Enter to add the default finish-to-start relationship.
+- [x] Press `m` to reparent the selected leaf or subtree: search for a destination parent (including project root) and press Enter to append it as the last child.
+- [x] Ability to create new project and clone current project with new name.
+- [x] Add a resizable split between the outline and the timeline.
+- [x] Add a visual Gantt chart with dependency connectors.
+- [x] Add timeline zoom levels (day, week, month).
+- [x] create command or script to dump a full REST API reference document
+- [x] Add an authoritative command catalog, atomic command batches with generated-ID references, and general subtree movement for automation.
+- [x] default to selecting an item in the list. Currently have to tab to it or select with mouse first.
+- [x] Add labels to task and then optionally filter to only show items with labels.
+- [x] Ability to colapse the task details sidebar.
+- [x] Link to Jira items. Optional Jira field link and pull status from Jira using personal access token on backend. Need to consider how epics and subtasks are handled and what information is shown where in the UI.
+- [x] Store expand/collapse tree in local storage so it remains on refresh.
+- [x] APIs that expose data that is currently only calculated on the frontend
+  - [x] API to get planned Gantt output instead of just the list of tasks that need planning logic applied.
+  - [x] API to render a Gantt chart image.
+- [x] Render only group-level work items in bold; use normal font weight for leaf tasks and milestones.
+- [x] Show rolled-up effort on groups as the sum of effort across their descendant tasks.
+- [x] Show each predecessor's work breakdown structure number in the details sidebar and make the predecessor clickable to select and focus that item in the outline.
+- [x] Add Vim-style searchable-list navigation: `Ctrl+n` selects the next result and `Ctrl+p` selects the previous result in dependency search and similar result lists.
+- [x] Add deadline fields and missed-deadline diagnostics.
+
+- [x] Add task assignees, including assignment controls and clear behavior for groups versus leaf tasks.
+- [ ] Synchronize assignable users with Jira and support explicit mapping between local assignees and Jira users.
+- [x] Add a persisted percent-complete field for work items, including validation, editing controls, and Gantt/outline presentation.
+- [ ] shortcut to expand/collapse all.
+- [ ] Calculate critical path and task slack.
+- [ ] Add undo and command history.
+- [ ] Add in-app project rename, and deletion.
+- [ ] Evaluate drag-and-drop without weakening keyboard accessibility.
+- [ ] Add SVG/PNG chart export.
+- [ ] Add a thin CLI client for the local command API. (needed? or just using REST API?)

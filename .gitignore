@@ -1,0 +1,22 @@
+.direnv/
+# Local integration credentials and per-repo runtime state; commit only safe templates/configs.
+.env
+.env.local
+.env.*.local
+.enzyme/.env.local
+.enzyme/.server.json
+.enzyme/*.tmp
+result
+node_modules/
+build/
+.svelte-kit/
+.export-viewer/
+# Project plans are durable content, so they are tracked. Only in-flight
+# temporary files from a save are ignored.
+data/*.tmp
+coverage/
+.playwright-data/
+test-results/
+playwright-report/
+.pi-subagents/
+progress.md

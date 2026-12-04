@@ -1,0 +1,54 @@
+{
+  "$schema": "urn:enzyme:schema:wbs:2",
+  "schemaVersion": 2,
+  "projectId": "550e8400-e29b-41d4-a716-446655440000",
+  "title": "Example project",
+  "schedule": {
+    "startDate": "2026-08-03",
+    "workingWeekdays": [1, 2, 3, 4, 5],
+    "nonWorkingDates": ["2026-08-07"]
+  },
+  "items": [
+    {
+      "id": "2b2e3b7b-8cc2-4ed6-b6ea-1a546d12afee",
+      "title": "Define scope",
+      "durationDays": 1,
+      "dependencies": [],
+      "children": [
+        {
+          "id": "3c3e3b7b-8cc2-4ed6-b6ea-1a546d12afee",
+          "title": "Gather requirements",
+          "durationDays": 1.5,
+          "dependencies": [],
+          "children": []
+        },
+        {
+          "id": "5e5e3b7b-8cc2-4ed6-b6ea-1a546d12afee",
+          "title": "Scope approved",
+          "durationDays": 0,
+          "dependencies": [
+            {
+              "predecessorId": "3c3e3b7b-8cc2-4ed6-b6ea-1a546d12afee",
+              "type": "finish-to-start",
+              "lagDays": 0
+            }
+          ],
+          "children": []
+        }
+      ]
+    },
+    {
+      "id": "4d4e3b7b-8cc2-4ed6-b6ea-1a546d12afee",
+      "title": "Deliver first slice",
+      "durationDays": 3,
+      "dependencies": [
+        {
+          "predecessorId": "2b2e3b7b-8cc2-4ed6-b6ea-1a546d12afee",
+          "type": "finish-to-start",
+          "lagDays": 0
+        }
+      ],
+      "children": []
+    }
+  ]
+}

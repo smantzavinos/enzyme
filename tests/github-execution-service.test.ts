@@ -1,0 +1,323 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  createGitHubReadCache,
+  getExecutionSnapshot,
+  getGitHubIssueDetails,
+  getPeopleSummary,
+  updateGitHubItemAssignees,
+  updateGitHubItemStatus,
+  type GitHubServiceDependencies
+} from '../src/lib/server/github-service';
+import { createCommandService, type ProjectLoadResult } from '../src/lib/server/project-service';
+import { createRepository, type ProjectRepository } from '../src/lib/server/repository';
+import type { WbsProject } from '../src/lib/wbs';
+import {
+  createDefaultMockGitHubState,
+  createMockGitHubFetch,
+  type MockGitHubState
+} from './fixtures/mock-github-server';
+
+const NOW_ISO = '2026-08-10T12:00:00.000Z';
+
+function buildProject(): WbsProject {
+  return {
+    $schema: 'urn:enzyme:schema:wbs:2',
+    schemaVersion: 2,
+    projectId: '11111111-1111-4111-8111-111111111111',
+    title: 'Release v2.4',
+    schedule: { startDate: '2026-08-03', workingWeekdays: [1, 2, 3, 4, 5], nonWorkingDates: [] },
+    people: [
+      { id: '22222222-2222-4222-8222-222222222222', name: 'Ada Lovelace', githubHandle: 'ada' },
+      { id: '33333333-3333-4333-8333-333333333333', name: 'Grace Hopper', githubHandle: 'grace' },
+      { id: '99999999-9999-4999-8999-999999999999', name: 'Linus Unmapped' }
+    ],
+    github: {
+      org: 'acme',
+      projectId: 'PVT_acme_1',
+      projectNumber: 1,
+      projectTitle: 'Q3 Platform Roadmap',
+      trackingRepo: 'acme/platform',
+      fixVersionFieldId: 'PVTSSF_fix_version',
+      fixVersionFieldName: 'Fix Version',
+      fixVersionFieldType: 'single-select',
+      activeFixVersion: 'v2.4',
+      defaultDwellThresholdHours: 48
+    },
+    items: [
+      {
+        id: '44444444-4444-4444-8444-444444444444',
+        title: 'SSO Auth',
+        durationDays: 3,
+        githubIssues: [{ repo: 'acme/platform', number: 10 }],
+        assigneeIds: ['22222222-2222-4222-8222-222222222222'],
+        dependencies: [],
+        children: []
+      },
+      {
+        id: '55555555-5555-4555-8555-555555555555',
+        title: 'Datacenter rack cable check',
+        durationDays: 2,
+        percentComplete: 20,
+        assigneeIds: ['33333333-3333-4333-8333-333333333333'],
+        dependencies: [],
+        children: []
+      }
+    ]
+  };
+}
+
+let tempDir: string;
+let repo: ProjectRepository;
+let commandService: ReturnType<typeof createCommandService>;
+let state: MockGitHubState;
+
+async function loadTestProject(): Promise<ProjectLoadResult> {
+  const loaded = await repo.load({ initialize: false });
+  if (!loaded.ok) return loaded;
+  return {
+    ok: true,
+    snapshot: {
+      project: loaded.project,
+      revision: `sha256:${createHash('sha256').update(JSON.stringify(loaded.project)).digest('hex')}`,
+      path: loaded.path
+    }
+  };
+}
+
+beforeEach(async () => {
+  tempDir = await mkdtemp(join(tmpdir(), 'enzyme-gh-slice2-'));
+  const filePath = join(tempDir, 'plan.json');
+  await writeFile(filePath, JSON.stringify(buildProject(), null, 2));
+  repo = createRepository(filePath);
+  commandService = createCommandService({
+    load: async (name) =>
+      name === 'plan.json' ? loadTestProject() : { ok: false, error: { message: 'Not found', path: name } },
+    repository: (name) => (name === 'plan.json' ? repo : undefined)
+  });
+  state = createDefaultMockGitHubState(NOW_ISO);
+});
+
+afterEach(async () => {
+  await rm(tempDir, { recursive: true, force: true });
+});
+
+function deps(): GitHubServiceDependencies {
+  return {
+    configuration: { token: state.token, apiUrl: 'http://127.0.0.1:9999' },
+    fetcher: createMockGitHubFetch(state),
+    now: () => new Date(NOW_ISO),
+    loadProject: async (name) =>
+      name === 'plan.json' ? loadTestProject() : { ok: false, error: { message: 'Not found', path: name } },
+    executeCommand: (...args) => commandService.executeCommand(...args)
+  };
+}
+
+describe('GitHub Slice 2 services (UC-4 to UC-6)', () => {
+  it('loads Execution snapshot with dynamic stages, dwell/stalled detection, PR rollups, and active native tasks (UC-4 & UC-5)', async () => {
+    const res = await getExecutionSnapshot('plan.json', deps());
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    expect(res.statusOptions.map((o) => o.name)).toContain('In Review');
+    expect(res.items.map((entry) => entry.issue.key)).toEqual(['acme/platform#10', 'acme/platform#11']);
+
+    const issue10 = res.items.find((entry) => entry.issue.key === 'acme/platform#10')!;
+    expect(issue10.issue.status).toBe('In Review');
+    expect(issue10.issue.dwellHours).toBe(60);
+    expect(issue10.issue.stalled).toBe(true);
+    expect(issue10.issue.dwellApproximate).toBeFalsy();
+    expect(issue10.linkedWbsItems.map((w) => w.itemId)).toEqual(['44444444-4444-4444-8444-444444444444']);
+
+    const issue11 = res.items.find((entry) => entry.issue.key === 'acme/platform#11')!;
+    expect(issue11.issue.dwellHours).toBe(6);
+    expect(issue11.issue.stalled).toBe(false);
+    expect(issue11.linkedWbsItems).toEqual([]);
+
+    // Native task (unlinked leaf with percentComplete = 20) is derived separately
+    expect(res.activeNativeTasks.map((t) => t.itemId)).toEqual(['55555555-5555-4555-8555-555555555555']);
+  });
+
+  it('updates stage and assignees authoritatively and surfaces GitHub mutation errors cleanly (UC-4)', async () => {
+    // Move #11 from Ready -> In Progress
+    const moved = await updateGitHubItemStatus(
+      'plan.json',
+      { repo: 'acme/platform', number: 11, projectItemId: 'PVTI_11', statusOptionId: 'opt_in_progress' },
+      deps()
+    );
+    expect(moved.ok).toBe(true);
+    if (!moved.ok) return;
+    expect(moved.issue.status).toBe('In Progress');
+
+    // Simulated GitHub failure on next mutation
+    state.failNextMutation = 'Insufficient project write permissions';
+    const failed = await updateGitHubItemStatus(
+      'plan.json',
+      { repo: 'acme/platform', number: 11, projectItemId: 'PVTI_11', statusOptionId: 'opt_done' },
+      deps()
+    );
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) {
+      expect(failed.error.message).toContain('Insufficient project write permissions');
+    }
+
+    // Update assignees on #11
+    const reassigned = await updateGitHubItemAssignees(
+      'plan.json',
+      { repo: 'acme/platform', number: 11, assignees: ['ada', 'grace'] },
+      deps()
+    );
+    expect(reassigned.ok).toBe(true);
+    if (!reassigned.ok) return;
+    expect(reassigned.issue.assignees).toEqual(['ada', 'grace']);
+  });
+
+  it('returns chronological stage transition history and cross-repo PR breakdown for issue details (UC-5)', async () => {
+    const details = await getGitHubIssueDetails('plan.json', 'acme', 'platform', 10, deps());
+    expect(details.ok).toBe(true);
+    if (!details.ok) return;
+    expect(details.transitions.map((t) => t.toStatus)).toEqual(['In Progress', 'In Review']);
+    expect(details.transitions[0].durationHours).toBe(40);
+    expect(details.pullRequests.map((pr) => `${pr.repo}#${pr.number}`)).toEqual(['acme/auth-svc#41', 'acme/ui-web#88']);
+  });
+
+  it('aggregates per-person workload, org review queues, stalled counts, and time-windowed activity (UC-6)', async () => {
+    const summary24h = await getPeopleSummary('plan.json', undefined, undefined, deps());
+    expect(summary24h.ok).toBe(true);
+    if (!summary24h.ok) return;
+
+    const ada = summary24h.people.find((p) => p.githubHandle === 'ada')!;
+    const grace = summary24h.people.find((p) => p.githubHandle === 'grace')!;
+    const linus = summary24h.people.find((p) => p.name === 'Linus Unmapped')!;
+
+    expect(ada.activeIssues.map((e) => e.issue.key)).toEqual(['acme/platform#10']);
+    expect(ada.stalledCount).toBe(1);
+    expect(ada.reviewQueue.map((pr) => `${pr.repo}#${pr.number}`)).toEqual(['acme/billing-svc#19']);
+    expect(ada.activity.some((ev) => ev.kind === 'commit-group' && ev.repo === 'acme/ui-web')).toBe(true);
+    expect(ada.activity.some((ev) => ev.kind === 'pr-event' && ev.action === 'merged')).toBe(true);
+
+    expect(grace.reviewQueue.map((pr) => `${pr.repo}#${pr.number}`)).toEqual(['acme/ui-web#88']);
+    expect(grace.activeNativeTasks.map((t) => t.itemId)).toEqual(['55555555-5555-4555-8555-555555555555']);
+    expect(grace.activity.some((ev) => ev.kind === 'status-change' && ev.toStatus === 'Ready')).toBe(true);
+
+    expect(linus.githubHandle).toBeUndefined();
+    expect(linus.activeIssues).toEqual([]);
+
+    // Narrow 2-hour window excludes older 3h/4h/6h events
+    const twoHoursAgo = new Date(Date.parse(NOW_ISO) - 2 * 3_600_000).toISOString();
+    const summary2h = await getPeopleSummary('plan.json', twoHoursAgo, NOW_ISO, deps());
+    expect(summary2h.ok).toBe(true);
+    if (!summary2h.ok) return;
+    expect(summary2h.teamActivity.length).toBeLessThan(summary24h.teamActivity.length);
+  });
+
+  it('retries transient HTTP 502 GraphQL responses and includes operation name on persistent failure', async () => {
+    state.transientFailures = { status: 502, remaining: 2 };
+    const recovered = await getPeopleSummary('plan.json', undefined, undefined, deps());
+    expect(recovered.ok).toBe(true);
+
+    state.failStatusCode = 502;
+    const failed = await getPeopleSummary('plan.json', undefined, undefined, deps());
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) {
+      expect(failed.error.code).toBe('github-unavailable');
+      expect(failed.error.message).toMatch(/GitHub GraphQL \(\w+\) failed with HTTP 502/);
+    }
+  });
+
+  it('uses 2-phase project hydration to hydrate only active Fix Version issues', async () => {
+    state.requestLog = [];
+    const res = await getExecutionSnapshot('plan.json', deps());
+    expect(res.ok).toBe(true);
+
+    const metadataCalls = state.requestLog.filter((entry) => entry.operation === 'ListProjectItemsMetadata');
+    const hydrateCalls = state.requestLog.filter((entry) => entry.operation === 'HydrateProjectIssues');
+    expect(metadataCalls).toHaveLength(1);
+    expect(hydrateCalls).toHaveLength(1);
+    // Only v2.4 items (I_10, I_11) are hydrated; v2.5 (I_12) and unclassified (I_13) are skipped.
+    expect(hydrateCalls[0].hydratedIds?.sort()).toEqual(['I_10', 'I_11']);
+  });
+
+  it('uses direct repo GraphQL and private-repo commit queries (zero Search API calls) when activeRepos is configured', async () => {
+    const scopedProject = buildProject();
+    scopedProject.github = { ...scopedProject.github!, activeRepos: ['acme/auth-svc', 'acme/ui-web'] };
+    await writeFile(join(tempDir, 'plan.json'), JSON.stringify(scopedProject, null, 2));
+
+    state.requestLog = [];
+    state.repoCommits = [
+      {
+        repo: 'acme/auth-svc',
+        sha: 'priv1234',
+        author: 'grace',
+        message: 'Harden private SAML verifier',
+        timestamp: new Date(Date.parse(NOW_ISO) - 2 * 3_600_000).toISOString(),
+        url: 'https://github.com/acme/auth-svc/commit/priv1234'
+      }
+    ];
+
+    const summary = await getPeopleSummary('plan.json', undefined, undefined, deps());
+    expect(summary.ok).toBe(true);
+    if (!summary.ok) return;
+
+    // Zero GitHub Search API calls (ListOrgOpenPRs / ListOrgRecentPRs)
+    expect(state.requestLog.some((e) => e.operation === 'ListOrgOpenPRs' || e.operation === 'ListOrgRecentPRs')).toBe(
+      false
+    );
+    expect(state.requestLog.some((e) => e.operation === 'ListRepoOpenPRs')).toBe(true);
+    expect(state.requestLog.some((e) => e.operation === 'ListRepoRecentPRs')).toBe(true);
+    expect(state.requestLog.some((e) => e.path === '/repos/acme/auth-svc/commits')).toBe(true);
+
+    // Grace sees acme/ui-web#88 in review queue AND her private-repo commit in acme/auth-svc
+    const grace = summary.people.find((p) => p.githubHandle === 'grace')!;
+    expect(grace.reviewQueue.map((pr) => `${pr.repo}#${pr.number}`)).toEqual(['acme/ui-web#88']);
+    expect(
+      grace.activity.some(
+        (ev) => ev.kind === 'commit-group' && ev.repo === 'acme/auth-svc' && ev.latestMessage.includes('private SAML')
+      )
+    ).toBe(true);
+
+    // Ada's acme/billing-svc#19 is excluded because billing-svc is outside activeRepos
+    const ada = summary.people.find((p) => p.githubHandle === 'ada')!;
+    expect(ada.reviewQueue).toEqual([]);
+    expect(ada.activity.some((ev) => ev.kind === 'commit-group' && ev.repo === 'acme/ui-web')).toBe(true);
+  });
+
+  it('reuses short-TTL server cache across tabs, bypasses on forceRefresh, and invalidates on mutation', async () => {
+    const cache = createGitHubReadCache();
+    state.requestLog = [];
+
+    // 1) Load Queue & Delivery -> populates schema + in-scope project items cache
+    const exec1 = await getExecutionSnapshot('plan.json', { ...deps(), cache });
+    expect(exec1.ok).toBe(true);
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
+    expect(state.requestLog.filter((e) => e.operation === 'GetProjectSchema')).toHaveLength(1);
+
+    // 2) Switch to People & Activity -> reuses cached schema + in-scope project items
+    const people1 = await getPeopleSummary('plan.json', undefined, undefined, { ...deps(), cache });
+    expect(people1.ok).toBe(true);
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
+    expect(state.requestLog.filter((e) => e.operation === 'GetProjectSchema')).toHaveLength(1);
+
+    // 3) Explicit forceRefresh bypasses cache
+    const exec2 = await getExecutionSnapshot('plan.json', { ...deps(), cache, forceRefresh: true });
+    expect(exec2.ok).toBe(true);
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(2);
+
+    // 4) Mutation invalidates in-scope items cache so next read fetches fresh state
+    const moved = await updateGitHubItemStatus(
+      'plan.json',
+      { repo: 'acme/platform', number: 11, projectItemId: 'PVTI_11', statusOptionId: 'opt_in_progress' },
+      { ...deps(), cache }
+    );
+    expect(moved.ok).toBe(true);
+    const exec3 = await getExecutionSnapshot('plan.json', { ...deps(), cache });
+    expect(exec3.ok).toBe(true);
+    if (exec3.ok) {
+      expect(exec3.items.find((entry) => entry.issue.key === 'acme/platform#11')?.issue.status).toBe('In Progress');
+    }
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(3);
+  });
+});
