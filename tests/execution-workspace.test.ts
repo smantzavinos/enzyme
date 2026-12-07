@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PlanView from '../src/lib/components/PlanView.svelte';
 import type { PlanApplication } from '../src/lib/plan-view';
 import type {
   GitHubExecutionResponse,
   GitHubIssueDetailsResponse,
+  GitHubMutationItemResponse,
   GitHubPeopleSummaryResponse
 } from '../src/lib/github';
 import { applyCommand } from '../src/lib/server/project-service';
@@ -342,6 +343,137 @@ describe('Slice 2 Execution Workspace UI (UC-4 to UC-6)', () => {
     // Switching activity time-range preset re-fetches with the new window
     await fireEvent.click(screen.getByRole('button', { name: 'Past 7d' }));
     await waitFor(() => expect(application.loadGitHubPeopleSummary).toHaveBeenCalledTimes(2));
+  });
+
+  it('renders a Kanban board by default, supports non-optimistic drag-and-drop across columns, column collapse, card-title inspection, filters, and Board/List layout switching', async () => {
+    const project = sampleProject();
+    const execData = executionFixture();
+    const application = createFakeApplication(project);
+
+    let pendingResolve: ((response: GitHubMutationItemResponse) => void) | undefined;
+    application.updateGitHubStatus = vi.fn(
+      (req: { repo: string; number: number; projectItemId?: string; statusOptionId: string }) => {
+        if (req.statusOptionId === 'opt_done') {
+          return Promise.resolve<GitHubMutationItemResponse>({
+            ok: false,
+            error: { code: 'github-mutation-failed', message: 'Cannot skip QA gate' }
+          });
+        }
+        const nextOpt = execData.statusOptions.find((o) => o.id === req.statusOptionId)!;
+        return new Promise<GitHubMutationItemResponse>((resolve) => {
+          // Resolve opt_ready immediately; hold opt_in_progress so we can assert strictly non-optimistic state while in flight
+          if (req.statusOptionId === 'opt_ready') {
+            resolve({
+              ok: true,
+              issue: {
+                ...execData.items[0].issue,
+                status: nextOpt.name,
+                statusOptionId: nextOpt.id,
+                dwellHours: 0,
+                stalled: false
+              }
+            });
+            return;
+          }
+          pendingResolve = resolve;
+        });
+      }
+    );
+
+    render(PlanView, {
+      data: {
+        ok: true,
+        project,
+        revision: 'rev-1',
+        projects: ['plan.json'],
+        selectedProject: 'plan.json'
+      },
+      application
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Execution' }));
+    const board = await screen.findByRole('region', { name: 'Queue and delivery Kanban board' });
+    expect(board).toBeTruthy();
+
+    const inReviewCol = screen.getByRole('region', { name: 'Stage In Review' });
+    const inProgressCol = screen.getByRole('region', { name: 'Stage In Progress' });
+    const doneCol = screen.getByRole('region', { name: 'Stage Done' });
+    const readyCol = screen.getByRole('region', { name: 'Stage Ready' });
+
+    // Card initially lives in In Review column
+    expect(within(inReviewCol).getByText('Unified SSO authentication')).toBeTruthy();
+    expect(within(inProgressCol).queryByText('Unified SSO authentication')).toBeNull();
+
+    // Drag card from In Review to In Progress — must NOT move optimistically while request is in flight
+    const card = inReviewCol.querySelector('li[data-issue-key="acme/platform#10"]');
+    expect(card).toBeTruthy();
+    await fireEvent.dragStart(card!);
+    await fireEvent.dragOver(inProgressCol);
+    await fireEvent.drop(inProgressCol);
+
+    // Still in In Review while awaiting authoritative GitHub response, with saving indicator
+    expect(within(inReviewCol).getByText('Unified SSO authentication')).toBeTruthy();
+    expect(within(inReviewCol).getByText(/Updating GitHub/)).toBeTruthy();
+    expect(within(inProgressCol).queryByText('Unified SSO authentication')).toBeNull();
+
+    // Resolve server response -> card moves into In Progress
+    expect(pendingResolve).toBeDefined();
+    pendingResolve!({
+      ok: true,
+      issue: {
+        ...execData.items[0].issue,
+        status: 'In Progress',
+        statusOptionId: 'opt_in_progress',
+        dwellHours: 0,
+        stalled: false
+      }
+    });
+    await waitFor(() => expect(within(inProgressCol).getByText('Unified SSO authentication')).toBeTruthy());
+    expect(within(inReviewCol).queryByText('Unified SSO authentication')).toBeNull();
+
+    // Drag card to Done where server rejects -> card stays in In Progress with inline error
+    const movedCard = inProgressCol.querySelector('li[data-issue-key="acme/platform#10"]');
+    expect(movedCard).toBeTruthy();
+    await fireEvent.dragStart(movedCard!);
+    await fireEvent.dragOver(doneCol);
+    await fireEvent.drop(doneCol);
+    await waitFor(() => expect(within(inProgressCol).getByText(/Cannot skip QA gate/)).toBeTruthy());
+    expect(within(doneCol).queryByText('Unified SSO authentication')).toBeNull();
+
+    // Collapse Ready column, drop card onto the collapsed column -> moves to Ready, then expand to verify
+    await fireEvent.click(screen.getByRole('button', { name: 'Collapse Ready column' }));
+    const collapsedReady = screen.getByRole('region', { name: 'Stage Ready' });
+    expect(collapsedReady.getAttribute('data-collapsed')).toBe('true');
+
+    await fireEvent.dragStart(movedCard!);
+    await fireEvent.dragOver(collapsedReady);
+    await fireEvent.drop(collapsedReady);
+    await waitFor(() => expect(within(inProgressCol).queryByText('Unified SSO authentication')).toBeNull());
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Expand Ready column' }));
+    expect(
+      within(screen.getByRole('region', { name: 'Stage Ready' })).getByText('Unified SSO authentication')
+    ).toBeTruthy();
+    expect(readyCol).toBeTruthy();
+
+    // Clicking the card title opens the ExecutionIssueInspector
+    await fireEvent.click(screen.getByRole('button', { name: 'Unified SSO authentication' }));
+    await waitFor(() => expect(screen.getByText(/Stage Transition History/i)).toBeTruthy());
+    await fireEvent.click(screen.getByRole('button', { name: 'Close issue details' }));
+
+    // Filtering by stage narrows the board columns and reveals Clear filters
+    await fireEvent.change(screen.getByLabelText('Filter by stage'), { target: { value: 'Ready' } });
+    expect(screen.queryByRole('region', { name: 'Stage In Progress' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'Stage Ready' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: /Clear filters/i }));
+    expect(screen.getByRole('region', { name: 'Stage In Progress' })).toBeTruthy();
+
+    // Switching layout to List hides Kanban board and persists in localStorage
+    await fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    expect(screen.queryByRole('region', { name: 'Queue and delivery Kanban board' })).toBeNull();
+    expect(localStorage.getItem('enzyme-execution-queue-layout-v1')).toBe('list');
+    await fireEvent.click(screen.getByRole('button', { name: 'Board' }));
+    expect(screen.getByRole('region', { name: 'Queue and delivery Kanban board' })).toBeTruthy();
   });
 
   it('hides Execution workspace navigation in read-only offline viewer mode', () => {

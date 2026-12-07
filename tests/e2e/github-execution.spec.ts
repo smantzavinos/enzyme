@@ -213,10 +213,18 @@ test('GitHub Planning & Execution end-to-end across UC-1 through UC-6', async ({
 
   // --- UC-4 & UC-5: Switch to Execution Workspace, mutate stages, inspect history, toggle native tasks ---
   await page.getByRole('button', { name: 'Execution', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Queue and delivery Kanban board' })).toBeVisible();
   await expect(page.getByText('Unified SSO authentication')).toBeVisible();
   await expect(page.getByText('Billing webhook retry queue')).toBeVisible();
 
-  // Move #11 from Ready -> In Progress
+  // Verify columns are laid out side-by-side on desktop (Kanban board)
+  const readyBox = await page.getByRole('region', { name: 'Stage Ready' }).boundingBox();
+  const inProgressBox = await page.getByRole('region', { name: 'Stage In Progress' }).boundingBox();
+  expect(readyBox).toBeTruthy();
+  expect(inProgressBox).toBeTruthy();
+  expect(inProgressBox!.x).toBeGreaterThan(readyBox!.x);
+
+  // Move #11 from Ready -> In Progress via select
   const select11 = page.getByLabel('Stage for acme/platform#11');
   await expect(select11).toHaveValue('opt_ready');
   await select11.selectOption('opt_in_progress');
@@ -227,6 +235,14 @@ test('GitHub Planning & Execution end-to-end across UC-1 through UC-6', async ({
   await page.getByLabel('Stage for acme/platform#11').selectOption('opt_done');
   await expect(page.getByText(/Simulated permission error/)).toBeVisible();
   await expect(page.getByLabel('Stage for acme/platform#11')).toHaveValue('opt_in_progress');
+
+  // Drag #11 from In Progress column -> In Review column (scroll target into view so both adjacent columns are visible)
+  const card11 = page.locator('li[data-issue-key="acme/platform#11"]');
+  const inReviewColumn = page.getByRole('region', { name: 'Stage In Review' });
+  await inReviewColumn.scrollIntoViewIfNeeded();
+  await card11.dragTo(inReviewColumn);
+  await expect(inReviewColumn.locator('li[data-issue-key="acme/platform#11"]')).toBeVisible();
+  await expect(page.getByLabel('Stage for acme/platform#11')).toHaveValue('opt_in_review');
 
   // Inspect Stage Transition History & Cross-Repo PRs on #10 (UC-5)
   await page.getByRole('button', { name: 'Inspect history and PRs for acme/platform#10' }).click();
