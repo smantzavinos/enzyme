@@ -217,6 +217,22 @@ test('GitHub Planning & Execution end-to-end across UC-1 through UC-6', async ({
   await expect(page.getByText('Unified SSO authentication')).toBeVisible();
   await expect(page.getByText('Billing webhook retry queue')).toBeVisible();
 
+  // Multi-Fix-Version & No Fix Version filtering right in Queue & Delivery
+  await expect(page.getByText('Rate limiter container contract')).toHaveCount(0);
+  await page.getByText('Fix Version: v2.4').click();
+  await page.getByLabel('No Fix Version').check();
+  await expect(page.getByText('Rate limiter container contract')).toBeVisible();
+  await expect(page.locator('li[data-issue-key="acme/platform#13"]').getByText('No Fix Version')).toBeVisible();
+
+  await page.getByRole('button', { name: 'All', exact: true }).click();
+  await expect(page.getByText('Legacy audit export cleanup')).toBeVisible();
+  await expect(page.locator('li[data-issue-key="acme/platform#12"]').getByText('v2.5')).toBeVisible();
+
+  await page.getByText('Fix Version: All').click();
+  await page.getByRole('button', { name: 'Default (v2.4)' }).click();
+  await expect(page.getByText('Legacy audit export cleanup')).toHaveCount(0);
+  await expect(page.getByText('Rate limiter container contract')).toHaveCount(0);
+
   // Verify columns are laid out side-by-side on desktop (Kanban board)
   const readyBox = await page.getByRole('region', { name: 'Stage Ready' }).boundingBox();
   const inProgressBox = await page.getByRole('region', { name: 'Stage In Progress' }).boundingBox();

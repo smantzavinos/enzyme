@@ -15,10 +15,12 @@
     Loader2,
     RefreshCw,
     Search,
+    Tag,
     UserPlus,
     Users,
     X
   } from '@lucide/svelte';
+  import ExecutionFixVersionFilter from '$lib/components/ExecutionFixVersionFilter.svelte';
   import ExecutionIssueInspector from '$lib/components/ExecutionIssueInspector.svelte';
   import ExecutionKanbanBoard from '$lib/components/ExecutionKanbanBoard.svelte';
   import PeopleActivityPanel from '$lib/components/PeopleActivityPanel.svelte';
@@ -35,6 +37,7 @@
   import {
     deriveActiveNativeTasks,
     formatDwellDuration,
+    normalizeFixVersionSelection,
     normalizeGitHubHandle,
     summarizePullRequests,
     type GitHubExecutionItem,
@@ -70,6 +73,9 @@
   let status = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
   let errorMessage = $state('');
   let snapshot = $state<Extract<GitHubExecutionResponse, { ok: true }> | undefined>();
+  let selectedFixVersions = $state<string[]>([]);
+  let lastProjectKey = '';
+  let executionRequestSeq = 0;
 
   // Filters
   let search = $state('');
@@ -92,16 +98,33 @@
   // Issue details inspector
   let inspectedIssue = $state<GitHubIssueOverlay | undefined>();
 
-  async function loadExecution(forceRefresh = false) {
+  async function loadExecution(options?: { forceRefresh?: boolean; fixVersions?: string[] }) {
     if (!project.github) {
       snapshot = undefined;
       status = 'idle';
       return;
     }
+    const seq = ++executionRequestSeq;
+    const requestedFixVersions = normalizeFixVersionSelection(
+      options?.fixVersions ?? selectedFixVersions,
+      project.github.activeFixVersion
+    );
+    const isDefaultOnly =
+      requestedFixVersions.length === 1 &&
+      requestedFixVersions[0]?.toLowerCase() === project.github.activeFixVersion.toLowerCase();
+
     status = 'loading';
     errorMessage = '';
     try {
-      const response = await application.loadGitHubExecution(forceRefresh ? { forceRefresh: true } : undefined);
+      const requestOptions =
+        options?.forceRefresh || !isDefaultOnly
+          ? {
+              ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+              ...(!isDefaultOnly ? { fixVersions: requestedFixVersions } : {})
+            }
+          : undefined;
+      const response = await application.loadGitHubExecution(requestOptions);
+      if (seq !== executionRequestSeq) return;
       if (!response.ok) {
         status = 'error';
         errorMessage = response.error.message;
@@ -110,20 +133,35 @@
       snapshot = response;
       status = 'ready';
     } catch (err) {
+      if (seq !== executionRequestSeq) return;
       status = 'error';
       errorMessage = err instanceof Error ? err.message : 'Could not load Execution workspace.';
     }
+  }
+
+  function handleFixVersionSelectionChange(next: string[]) {
+    if (!project.github) return;
+    const normalized = normalizeFixVersionSelection(next, project.github.activeFixVersion);
+    selectedFixVersions = normalized;
+    void loadExecution({ fixVersions: normalized });
   }
 
   $effect(() => {
     const projectKey = project.github
       ? `${project.github.org}:${project.github.projectId}:${project.github.activeFixVersion}`
       : '';
-    if (projectKey) {
-      void loadExecution();
-    } else {
+    if (!projectKey) {
+      lastProjectKey = '';
+      selectedFixVersions = [];
       snapshot = undefined;
       status = 'idle';
+      return;
+    }
+    if (projectKey !== lastProjectKey) {
+      lastProjectKey = projectKey;
+      const initial = [project.github!.activeFixVersion];
+      selectedFixVersions = initial;
+      void loadExecution({ fixVersions: initial });
     }
   });
 
@@ -206,10 +244,36 @@
     })
   );
 
+  const availableFixVersions = $derived.by(() => {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    const push = (value: string | undefined) => {
+      const trimmed = value?.trim();
+      if (!trimmed) return;
+      const lower = trimmed.toLowerCase();
+      if (seen.has(lower)) return;
+      seen.add(lower);
+      result.push(trimmed);
+    };
+    for (const version of snapshot?.availableFixVersions ?? []) push(version);
+    for (const option of snapshot?.fixVersionOptions ?? []) push(option.name);
+    push(project.github?.activeFixVersion);
+    for (const entry of snapshot?.items ?? []) push(entry.issue.fixVersion);
+    return result;
+  });
+
+  const isDefaultFixVersionOnly = $derived(
+    Boolean(project.github) &&
+      selectedFixVersions.length === 1 &&
+      selectedFixVersions[0]?.toLowerCase() === project.github!.activeFixVersion.toLowerCase()
+  );
+
+  const showFixVersionBadge = $derived(!isDefaultFixVersionOnly);
+
   const isBoardView = $derived(
     Boolean(project.github) &&
       activeTab === 'queue' &&
-      status === 'ready' &&
+      (status === 'ready' || status === 'loading') &&
       Boolean(snapshot) &&
       layoutMode === 'board'
   );
@@ -422,7 +486,17 @@
           <Chip tone="info"
             >{project.github.org} · {project.github.projectTitle ?? `Project #${project.github.projectNumber}`}</Chip
           >
-          <Chip tone="neutral">Fix Version: {project.github.activeFixVersion}</Chip>
+          {#if activeTab === 'queue'}
+            <ExecutionFixVersionFilter
+              activeFixVersion={project.github.activeFixVersion}
+              {availableFixVersions}
+              {selectedFixVersions}
+              loading={status === 'loading'}
+              onChange={handleFixVersionSelectionChange}
+            />
+          {:else}
+            <Chip tone="neutral">Fix Version: {project.github.activeFixVersion}</Chip>
+          {/if}
           {#if project.github.activeRepos?.length}
             <Chip tone="neutral">
               {project.github.activeRepos.length} active {project.github.activeRepos.length === 1 ? 'repo' : 'repos'}
@@ -452,7 +526,7 @@
           <Button
             size="sm"
             variant="secondary"
-            onclick={() => void loadExecution(true)}
+            onclick={() => void loadExecution({ forceRefresh: true })}
             disabled={status === 'loading'}
           >
             <RefreshCw class="size-3.5" aria-hidden="true" />
@@ -655,6 +729,7 @@
         <ExecutionKanbanBoard
           columns={stageColumns}
           statusOptions={snapshot.statusOptions}
+          {showFixVersionBadge}
           {hasActiveFilters}
           {includeNativeTasks}
           nativeTasks={filteredNativeTasks}
@@ -719,6 +794,25 @@
                               <ExternalLink class="size-3" aria-hidden="true" />
                             </a>
                             <span class="text-sm font-medium text-foreground">{issue.title}</span>
+                            {#if showFixVersionBadge}
+                              {#if issue.fixVersion}
+                                <span
+                                  class="inline-flex items-center gap-1 rounded-md bg-info-soft px-1.5 py-0.5 text-[11px] font-medium text-info"
+                                  title={`Fix Version: ${issue.fixVersion}`}
+                                >
+                                  <Tag class="size-2.5 shrink-0" aria-hidden="true" />
+                                  <span>{issue.fixVersion}</span>
+                                </span>
+                              {:else}
+                                <span
+                                  class="inline-flex items-center gap-1 rounded-md border border-dashed border-border-strong bg-surface-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+                                  title="No Fix Version assigned"
+                                >
+                                  <Tag class="size-2.5 shrink-0" aria-hidden="true" />
+                                  <span>No Fix Version</span>
+                                </span>
+                              {/if}
+                            {/if}
                             {#if issue.dwellHours !== undefined}
                               <span
                                 class={cn(

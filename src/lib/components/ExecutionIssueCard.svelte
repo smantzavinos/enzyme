@@ -1,6 +1,6 @@
 <script lang="ts">
   /* eslint-disable svelte/no-navigation-without-resolve -- GitHub URLs are validated external links, not app routes. */
-  import { Clock, ExternalLink, GitPullRequest, GripVertical, History, Loader2, UserPlus } from '@lucide/svelte';
+  import { Clock, ExternalLink, GitPullRequest, GripVertical, History, Loader2, Tag, UserPlus } from '@lucide/svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Chip from '$lib/components/ui/Chip.svelte';
   import { inputClass } from '$lib/components/ui/styles';
@@ -22,6 +22,7 @@
   let {
     entry,
     statusOptions,
+    showFixVersionBadge = false,
     rosterPeople,
     peopleByHandle,
     isSaving,
@@ -46,6 +47,7 @@
   }: {
     entry: GitHubExecutionItem;
     statusOptions: readonly GitHubSingleSelectOption[];
+    showFixVersionBadge?: boolean;
     rosterPeople: readonly Person[];
     peopleByHandle: ReadonlyMap<string, Person>;
     isSaving: boolean;
@@ -178,6 +180,26 @@
         <GitPullRequest class="size-3 shrink-0" aria-hidden="true" />
         <span>{prSummary}</span>
       </span>
+
+      {#if showFixVersionBadge}
+        {#if issue.fixVersion}
+          <span
+            class="inline-flex items-center gap-1 rounded-md bg-info-soft px-1.5 py-0.5 text-[11px] font-medium text-info"
+            title={`Fix Version: ${issue.fixVersion}`}
+          >
+            <Tag class="size-2.5 shrink-0" aria-hidden="true" />
+            <span>{issue.fixVersion}</span>
+          </span>
+        {:else}
+          <span
+            class="inline-flex items-center gap-1 rounded-md border border-dashed border-border-strong bg-surface-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+            title="No Fix Version assigned"
+          >
+            <Tag class="size-2.5 shrink-0" aria-hidden="true" />
+            <span>No Fix Version</span>
+          </span>
+        {/if}
+      {/if}
     </div>
 
     <div class="flex flex-wrap items-center gap-1">

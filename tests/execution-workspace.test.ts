@@ -490,4 +490,108 @@ describe('Slice 2 Execution Workspace UI (UC-4 to UC-6)', () => {
 
     expect(screen.queryByRole('button', { name: 'Execution' })).toBeNull();
   });
+
+  it('supports switching Fix Versions, combining multiple Fix Versions, showing No Fix Version items, and showing Fix Version badges', async () => {
+    const project = sampleProject();
+    const baseExec = executionFixture();
+    const issueV25 = {
+      ...baseExec.items[0].issue,
+      ref: { repo: 'acme/platform', number: 12 },
+      key: 'acme/platform#12',
+      title: 'Legacy audit export cleanup',
+      status: 'Ready',
+      statusOptionId: 'opt_ready',
+      fixVersion: 'v2.5'
+    };
+    const issueNone = {
+      ...baseExec.items[0].issue,
+      ref: { repo: 'acme/platform', number: 13 },
+      key: 'acme/platform#13',
+      title: 'Rate limiter container contract',
+      status: 'Ready',
+      statusOptionId: 'opt_ready',
+      fixVersion: undefined
+    };
+    const allItems = [
+      ...baseExec.items,
+      { issue: issueV25, linkedWbsItems: [] },
+      { issue: issueNone, linkedWbsItems: [] }
+    ];
+
+    const application = createFakeApplication(project);
+    const loadMock = vi.fn(async (options?: { forceRefresh?: boolean; fixVersions?: string[] }) => {
+      const requested = options?.fixVersions ?? ['v2.4'];
+      const items = requested.includes('__all__')
+        ? allItems
+        : allItems.filter((entry) => {
+            const fv = entry.issue.fixVersion;
+            if (!fv) return requested.includes('__none__');
+            return requested.includes(fv);
+          });
+      return {
+        ...baseExec,
+        fixVersionFieldType: 'single-select' as const,
+        fixVersionOptions: [
+          { id: 'fv_2_4', name: 'v2.4' },
+          { id: 'fv_2_5', name: 'v2.5' }
+        ],
+        availableFixVersions: ['v2.4', 'v2.5'],
+        selectedFixVersions: requested,
+        items
+      };
+    });
+    application.loadGitHubExecution = loadMock;
+
+    render(PlanView, {
+      data: {
+        ok: true,
+        project,
+        revision: 'rev-1',
+        projects: ['plan.json'],
+        selectedProject: 'plan.json'
+      },
+      application
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Execution' }));
+    await screen.findByText('Unified SSO authentication');
+
+    // Initial load uses default active Fix Version (v2.4) without showing per-card Fix Version badges
+    expect(loadMock).toHaveBeenLastCalledWith(undefined);
+    expect(screen.getByText('Fix Version: v2.4')).toBeTruthy();
+    expect(screen.queryByText('Rate limiter container contract')).toBeNull();
+    expect(screen.queryByTitle('Fix Version: v2.4')).toBeNull();
+
+    // Open Fix Version picker and add No Fix Version -> requests ['v2.4', '__none__'] and shows badges
+    await fireEvent.click(screen.getByText('Fix Version: v2.4'));
+    const noFixCheckbox = screen.getByLabelText('No Fix Version');
+    await fireEvent.click(noFixCheckbox);
+
+    await waitFor(() => expect(screen.getByText('Rate limiter container contract')).toBeTruthy());
+    expect(loadMock).toHaveBeenLastCalledWith({ fixVersions: ['v2.4', '__none__'] });
+    expect(screen.getByText('Fix Version: v2.4, None')).toBeTruthy();
+    expect(screen.getAllByTitle('Fix Version: v2.4').length).toBeGreaterThan(0);
+    expect(screen.getByTitle('No Fix Version assigned')).toBeTruthy();
+
+    // Refresh while custom Fix Version selection is active preserves fixVersions + sets forceRefresh
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(loadMock).toHaveBeenLastCalledWith({ forceRefresh: true, fixVersions: ['v2.4', '__none__'] })
+    );
+
+    // Click All preset -> requests ['__all__'] and displays v2.5 + unassigned + v2.4
+    await fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    await waitFor(() => expect(screen.getByText('Legacy audit export cleanup')).toBeTruthy());
+    expect(loadMock).toHaveBeenLastCalledWith({ fixVersions: ['__all__'] });
+    expect(screen.getByText('Fix Version: All')).toBeTruthy();
+    expect(screen.getByTitle('Fix Version: v2.5')).toBeTruthy();
+
+    // Click Default (v2.4) preset -> returns to default view and hides per-card Fix Version badges
+    await fireEvent.click(screen.getByText('Fix Version: All'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Default (v2.4)' }));
+    await waitFor(() => expect(screen.queryByText('Legacy audit export cleanup')).toBeNull());
+    expect(loadMock).toHaveBeenLastCalledWith(undefined);
+    expect(screen.getByText('Fix Version: v2.4')).toBeTruthy();
+    expect(screen.queryByTitle('Fix Version: v2.4')).toBeNull();
+  });
 });

@@ -16,6 +16,7 @@
   let {
     columns,
     statusOptions,
+    showFixVersionBadge = false,
     hasActiveFilters,
     includeNativeTasks,
     nativeTasks,
@@ -42,6 +43,7 @@
   }: {
     columns: readonly ExecutionStageColumn[];
     statusOptions: readonly GitHubSingleSelectOption[];
+    showFixVersionBadge?: boolean;
     hasActiveFilters: boolean;
     includeNativeTasks: boolean;
     nativeTasks: readonly ActiveNativeTask[];
@@ -267,6 +269,7 @@
                 <ExecutionIssueCard
                   {entry}
                   {statusOptions}
+                  {showFixVersionBadge}
                   {rosterPeople}
                   {peopleByHandle}
                   isSaving={Boolean(mutatingKeys[issueKey])}
