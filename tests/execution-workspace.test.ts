@@ -594,4 +594,99 @@ describe('Slice 2 Execution Workspace UI (UC-4 to UC-6)', () => {
     expect(screen.getByText('Fix Version: v2.4')).toBeTruthy();
     expect(screen.queryByTitle('Fix Version: v2.4')).toBeNull();
   });
+
+  it('reuses client workspace cache across Plan <-> Execution and Queue <-> People tab switches and displays Synced indicator', async () => {
+    const project = sampleProject();
+    const baseExec = executionFixture();
+    const issueNone = {
+      ...baseExec.items[0].issue,
+      ref: { repo: 'acme/platform', number: 13 },
+      key: 'acme/platform#13',
+      title: 'Rate limiter container contract',
+      status: 'Ready',
+      statusOptionId: 'opt_ready',
+      fixVersion: undefined
+    };
+    const allItems = [...baseExec.items, { issue: issueNone, linkedWbsItems: [] }];
+
+    const application = createFakeApplication(project);
+    const loadExecMock = vi.fn(async (options?: { forceRefresh?: boolean; fixVersions?: string[] }) => {
+      const requested = options?.fixVersions ?? ['v2.4'];
+      const items = allItems.filter((entry) => {
+        const fv = entry.issue.fixVersion;
+        if (!fv) return requested.includes('__none__');
+        return requested.includes(fv);
+      });
+      return {
+        ...baseExec,
+        fixVersionFieldType: 'single-select' as const,
+        fixVersionOptions: [{ id: 'fv_2_4', name: 'v2.4' }],
+        availableFixVersions: ['v2.4'],
+        selectedFixVersions: requested,
+        items,
+        fetchedAt: new Date().toISOString()
+      };
+    });
+    const originalLoadPeople = application.loadGitHubPeopleSummary;
+    const loadPeopleMock = vi.fn(
+      async (
+        since?: string,
+        until?: string,
+        options?: { forceRefresh?: boolean }
+      ): Promise<GitHubPeopleSummaryResponse> => {
+        const result = await originalLoadPeople(since, until, options);
+        return result.ok ? { ...result, fetchedAt: new Date().toISOString() } : result;
+      }
+    );
+    application.loadGitHubExecution = loadExecMock;
+    application.loadGitHubPeopleSummary = loadPeopleMock;
+
+    render(PlanView, {
+      data: {
+        ok: true,
+        project,
+        revision: 'rev-1',
+        projects: ['plan.json'],
+        selectedProject: 'plan.json'
+      },
+      application
+    });
+
+    // 1) Open Execution -> loads default v2.4 once and displays "Synced just now"
+    await fireEvent.click(screen.getByRole('button', { name: 'Execution' }));
+    await screen.findByText('Unified SSO authentication');
+    expect(loadExecMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Synced just now')).toBeTruthy();
+
+    // 2) Add No Fix Version -> loads ['v2.4', '__none__']
+    await fireEvent.click(screen.getByText('Fix Version: v2.4'));
+    await fireEvent.click(screen.getByLabelText('No Fix Version'));
+    await screen.findByText('Rate limiter container contract');
+    expect(loadExecMock).toHaveBeenCalledTimes(2);
+
+    // 3) Switch Execution -> Plan -> Execution: ZERO extra fetches & preserves ['v2.4', '__none__']
+    await fireEvent.click(screen.getByRole('button', { name: 'Plan' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Execution' }));
+    await screen.findByText('Rate limiter container contract');
+    expect(loadExecMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Fix Version: v2.4, None')).toBeTruthy();
+
+    // 4) Switch Queue -> People -> Queue -> People: loads People ONLY ONCE and displays "Synced just now"
+    await fireEvent.click(screen.getByRole('tab', { name: /People & Activity/i }));
+    await screen.findByText(/People Workload \(acme\)/i);
+    expect(loadPeopleMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Synced just now')).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('tab', { name: /Queue & Delivery/i }));
+    await screen.findByText('Rate limiter container contract');
+    expect(loadExecMock).toHaveBeenCalledTimes(2);
+
+    await fireEvent.click(screen.getByRole('tab', { name: /People & Activity/i }));
+    await screen.findByText(/People Workload \(acme\)/i);
+    expect(loadPeopleMock).toHaveBeenCalledTimes(1);
+
+    // 5) Explicit Refresh in People forces a fresh server fetch
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(loadPeopleMock).toHaveBeenCalledTimes(2));
+  });
 });

@@ -52,6 +52,7 @@
   import { inputClass, panelClass, selectClass } from '$lib/components/ui/styles';
   import { GANTT_ZOOMS, GANTT_ZOOM_LEVELS, isGanttZoomLevel, stepGanttZoom, type GanttZoomLevel } from '$lib/gantt';
   import { formatGitHubIssueRef, type GitHubOverlayState } from '$lib/github';
+  import { createExecutionClientCache } from '$lib/execution-client-cache';
   import {
     filterUnlinkedJiraIssues,
     type JiraIssueTypeFilter,
@@ -162,6 +163,13 @@
   let githubByItemId = $state<Record<string, GitHubOverlayState>>({});
   const githubRequestVersions = new Map<string, number>();
   const githubRequests = new Set<AbortController>();
+  const executionCache = createExecutionClientCache();
+  let executionCacheVersion = $state(0);
+
+  function invalidateExecutionCache(projectId: string | undefined = project?.projectId) {
+    if (projectId) executionCache.invalidateSnapshots(projectId);
+    executionCacheVersion += 1;
+  }
   /** Measured so the outline can never crowd out the timeline on a small window. */
   let boardWidth = $state(0);
   let boardHeight = $state(0);
@@ -504,8 +512,19 @@
       }
       if (command.type === 'set-github-config' || command.type === 'clear-github-config') {
         githubByItemId = {};
+        invalidateExecutionCache(body.project.projectId);
       } else {
         githubByItemId = remainingGitHub;
+        if (
+          command.type === 'add-github-issue-link' ||
+          command.type === 'remove-github-issue-link' ||
+          command.type === 'create-person' ||
+          command.type === 'edit-person' ||
+          command.type === 'delete-person' ||
+          command.type === 'set-person-github-handle'
+        ) {
+          invalidateExecutionCache(body.project.projectId);
+        }
       }
       let nextSelection = selection ?? body.affectedItemId ?? selectedId;
       if (labelFilter) {
@@ -686,6 +705,7 @@
           ]
         }
       };
+      invalidateExecutionCache(response.project.projectId);
       status = 'saved';
       error = '';
       return true;
@@ -1094,6 +1114,8 @@
       {project}
       {application}
       {today}
+      cache={executionCache}
+      cacheVersion={executionCacheVersion}
       onOpenGitHubSettings={() => (githubSettingsOpen = true)}
       onOpenReconcile={() => (githubReconcileOpen = true)}
       onJumpToPlanItem={jumpToPlanItem}
@@ -1577,6 +1599,7 @@
     disabled={inFlight}
     onCommand={(command: WbsCommand, selection?: string) => execute(command, selection ?? selectedId, false)}
     onSelectItem={selectPredecessor}
+    onGitHubMutated={() => invalidateExecutionCache()}
     onClose={closeGitHubReconcile}
   />
 {/if}

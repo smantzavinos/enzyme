@@ -15,38 +15,51 @@
   import Button from '$lib/components/ui/Button.svelte';
   import Chip from '$lib/components/ui/Chip.svelte';
   import { inputClass, panelClass } from '$lib/components/ui/styles';
+  import {
+    buildPeopleRangeCacheKey,
+    formatRelativeSyncTime,
+    type ExecutionClientCache,
+    type PeopleActivityKindFilter,
+    type PeopleRangePreset
+  } from '$lib/execution-client-cache';
   import type { GitHubActivityEvent, GitHubPeopleSummaryResponse, GitHubPersonSummary } from '$lib/github';
   import type { PlanApplication } from '$lib/plan-view';
   import { cn } from '$lib/utils';
 
-  type RangePreset = '24h' | '3d' | '7d' | '14d' | 'custom';
-  type ActivityKindFilter = 'all' | 'commit-group' | 'pr-event' | 'status-change';
-
   let {
+    projectId,
     application,
     includeNativeTasks,
+    cache,
+    cacheVersion = 0,
     onToggleNativeTasks,
     onJumpToPlanItem,
     onFilterQueueByPerson
   }: {
+    projectId: string;
     application: PlanApplication;
     includeNativeTasks: boolean;
+    cache?: ExecutionClientCache;
+    cacheVersion?: number;
     onToggleNativeTasks: (value: boolean) => void;
     onJumpToPlanItem: (itemId: string) => void;
     onFilterQueueByPerson: (handle: string) => void;
   } = $props();
 
-  let rangePreset = $state<RangePreset>('24h');
+  let rangePreset = $state<PeopleRangePreset>('24h');
   let customSince = $state('');
   let customUntil = $state('');
   let status = $state<'loading' | 'ready' | 'error'>('loading');
   let errorMessage = $state('');
   let summary = $state<Extract<GitHubPeopleSummaryResponse, { ok: true }> | undefined>();
   let selectedHandle = $state<string>('all');
-  let kindFilter = $state<ActivityKindFilter>('all');
+  let kindFilter = $state<PeopleActivityKindFilter>('all');
   let expandedReviewPerson = $state<string | undefined>();
+  let syncClockMs = $state(Date.now());
+  let lastInitKey = '';
+  let peopleRequestSeq = 0;
 
-  function computeRange(preset: RangePreset): { since?: string; until?: string } {
+  function computeRange(preset: PeopleRangePreset): { since?: string; until?: string } {
     if (preset === 'custom') {
       return {
         ...(customSince ? { since: new Date(customSince).toISOString() } : {}),
@@ -54,7 +67,7 @@
       };
     }
     const now = new Date();
-    const hoursMap: Record<Exclude<RangePreset, 'custom'>, number> = {
+    const hoursMap: Record<Exclude<PeopleRangePreset, 'custom'>, number> = {
       '24h': 24,
       '3d': 72,
       '7d': 168,
@@ -64,7 +77,19 @@
     return { since: since.toISOString(), until: now.toISOString() };
   }
 
-  async function loadSummary(preset: RangePreset = rangePreset, forceRefresh = false) {
+  async function loadSummary(preset: PeopleRangePreset = rangePreset, forceRefresh = false) {
+    const rangeKey = buildPeopleRangeCacheKey(preset, customSince, customUntil);
+    if (!forceRefresh && cache) {
+      const cached = cache.getPeopleSummary(projectId, rangeKey);
+      if (cached) {
+        summary = cached.data;
+        status = 'ready';
+        errorMessage = '';
+        if (cached.fresh) return;
+      }
+    }
+
+    const seq = ++peopleRequestSeq;
     status = 'loading';
     errorMessage = '';
     try {
@@ -74,24 +99,63 @@
         until,
         forceRefresh ? { forceRefresh: true } : undefined
       );
+      if (seq !== peopleRequestSeq) return;
       if (!response.ok) {
         status = 'error';
         errorMessage = response.error.message;
         return;
       }
+      if (forceRefresh) {
+        cache?.invalidatePeopleSummaries(projectId);
+      }
+      cache?.setPeopleSummary(projectId, rangeKey, response);
       summary = response;
       status = 'ready';
+      syncClockMs = Date.now();
     } catch (err) {
+      if (seq !== peopleRequestSeq) return;
       status = 'error';
       errorMessage = err instanceof Error ? err.message : 'Could not load People & Activity summary.';
     }
   }
 
   $effect(() => {
-    void loadSummary('24h');
+    const initKey = `${projectId}:${cacheVersion}`;
+    if (initKey === lastInitKey) return;
+    lastInitKey = initKey;
+    const savedUi = cache?.getPeopleUi(projectId);
+    const nextPreset = savedUi?.rangePreset ?? '24h';
+    if (savedUi) {
+      rangePreset = savedUi.rangePreset;
+      customSince = savedUi.customSince;
+      customUntil = savedUi.customUntil;
+      selectedHandle = savedUi.selectedHandle;
+      kindFilter = savedUi.kindFilter;
+    }
+    void loadSummary(nextPreset);
   });
 
-  function selectPreset(preset: RangePreset) {
+  $effect(() => {
+    if (!lastInitKey || !cache) return;
+    cache.setPeopleUi(projectId, {
+      rangePreset,
+      customSince,
+      customUntil,
+      selectedHandle,
+      kindFilter
+    });
+  });
+
+  $effect(() => {
+    const timer = setInterval(() => {
+      syncClockMs = Date.now();
+    }, 30_000);
+    return () => clearInterval(timer);
+  });
+
+  const syncLabel = $derived(formatRelativeSyncTime(summary?.fetchedAt, syncClockMs));
+
+  function selectPreset(preset: PeopleRangePreset) {
     rangePreset = preset;
     if (preset !== 'custom') {
       void loadSummary(preset);
@@ -165,6 +229,9 @@
         />
         Include active native tasks
       </label>
+      {#if syncLabel}
+        <span class="text-[11px] text-muted-foreground" title={summary?.fetchedAt}>{syncLabel}</span>
+      {/if}
       <Button
         size="sm"
         variant="secondary"

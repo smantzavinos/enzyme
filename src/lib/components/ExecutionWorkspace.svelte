@@ -35,6 +35,14 @@
     type ExecutionQueueLayout
   } from '$lib/execution-board';
   import {
+    buildFixVersionCacheKey,
+    buildGitHubConfigFingerprint,
+    formatRelativeSyncTime,
+    type ExecutionClientCache,
+    type ExecutionLinkFilter,
+    type ExecutionWorkspaceTab
+  } from '$lib/execution-client-cache';
+  import {
     deriveActiveNativeTasks,
     formatDwellDuration,
     normalizeFixVersionSelection,
@@ -49,13 +57,12 @@
   import { cn } from '$lib/utils';
   import { projectLabels, type WbsProject } from '$lib/wbs';
 
-  type ExecutionTab = 'queue' | 'people';
-  type LinkFilter = 'all' | 'linked' | 'unlinked';
-
   let {
     project,
     application,
     today,
+    cache,
+    cacheVersion = 0,
     onOpenGitHubSettings,
     onOpenReconcile,
     onJumpToPlanItem
@@ -63,25 +70,28 @@
     project: WbsProject;
     application: PlanApplication;
     today: string;
+    cache?: ExecutionClientCache;
+    cacheVersion?: number;
     onOpenGitHubSettings: () => void;
     onOpenReconcile: () => void;
     onJumpToPlanItem: (itemId: string) => void;
   } = $props();
 
-  let activeTab = $state<ExecutionTab>('queue');
+  let activeTab = $state<ExecutionWorkspaceTab>('queue');
   let layoutMode = $state<ExecutionQueueLayout>(readQueueLayoutPreference());
   let status = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
   let errorMessage = $state('');
   let snapshot = $state<Extract<GitHubExecutionResponse, { ok: true }> | undefined>();
   let selectedFixVersions = $state<string[]>([]);
-  let lastProjectKey = '';
+  let syncClockMs = $state(Date.now());
+  let lastInitKey = '';
   let executionRequestSeq = 0;
 
   // Filters
   let search = $state('');
   let personFilter = $state<string>('all');
   let stageFilter = $state<string>('all');
-  let linkFilter = $state<LinkFilter>('all');
+  let linkFilter = $state<ExecutionLinkFilter>('all');
   let labelFilter = $state<string>('all');
   let stalledOnly = $state(false);
   let sortByDwell = $state(false);
@@ -104,11 +114,23 @@
       status = 'idle';
       return;
     }
-    const seq = ++executionRequestSeq;
     const requestedFixVersions = normalizeFixVersionSelection(
       options?.fixVersions ?? selectedFixVersions,
       project.github.activeFixVersion
     );
+    const selectionKey = buildFixVersionCacheKey(requestedFixVersions, project.github.activeFixVersion);
+
+    if (!options?.forceRefresh && cache) {
+      const cached = cache.getExecutionSnapshot(project.projectId, selectionKey);
+      if (cached) {
+        snapshot = cached.data;
+        status = 'ready';
+        errorMessage = '';
+        if (cached.fresh) return;
+      }
+    }
+
+    const seq = ++executionRequestSeq;
     const isDefaultOnly =
       requestedFixVersions.length === 1 &&
       requestedFixVersions[0]?.toLowerCase() === project.github.activeFixVersion.toLowerCase();
@@ -130,8 +152,13 @@
         errorMessage = response.error.message;
         return;
       }
+      if (options?.forceRefresh) {
+        cache?.invalidateSnapshots(project.projectId);
+      }
+      cache?.setExecutionSnapshot(project.projectId, selectionKey, response);
       snapshot = response;
       status = 'ready';
+      syncClockMs = Date.now();
     } catch (err) {
       if (seq !== executionRequestSeq) return;
       status = 'error';
@@ -147,23 +174,66 @@
   }
 
   $effect(() => {
-    const projectKey = project.github
-      ? `${project.github.org}:${project.github.projectId}:${project.github.activeFixVersion}`
-      : '';
-    if (!projectKey) {
-      lastProjectKey = '';
+    const fingerprint = buildGitHubConfigFingerprint(project.github);
+    const initKey = project.github ? `${project.projectId}:${fingerprint}:${cacheVersion}` : '';
+    if (!initKey) {
+      lastInitKey = '';
       selectedFixVersions = [];
       snapshot = undefined;
       status = 'idle';
       return;
     }
-    if (projectKey !== lastProjectKey) {
-      lastProjectKey = projectKey;
-      const initial = [project.github!.activeFixVersion];
-      selectedFixVersions = initial;
-      void loadExecution({ fixVersions: initial });
+    if (initKey !== lastInitKey) {
+      lastInitKey = initKey;
+      cache?.syncProjectConfig(project.projectId, fingerprint);
+      const savedUi = cache?.getExecutionUi(project.projectId);
+      let initialFixVersions = [project.github!.activeFixVersion];
+      if (savedUi) {
+        activeTab = savedUi.activeTab;
+        search = savedUi.search;
+        personFilter = savedUi.personFilter;
+        stageFilter = savedUi.stageFilter;
+        linkFilter = savedUi.linkFilter;
+        labelFilter = savedUi.labelFilter;
+        stalledOnly = savedUi.stalledOnly;
+        sortByDwell = savedUi.sortByDwell;
+        includeNativeTasks = savedUi.includeNativeTasks;
+        if (savedUi.selectedFixVersions.length > 0) {
+          initialFixVersions = normalizeFixVersionSelection(
+            savedUi.selectedFixVersions,
+            project.github!.activeFixVersion
+          );
+        }
+      }
+      selectedFixVersions = initialFixVersions;
+      void loadExecution({ fixVersions: initialFixVersions });
     }
   });
+
+  $effect(() => {
+    if (!lastInitKey || !cache) return;
+    cache.setExecutionUi(project.projectId, {
+      activeTab,
+      selectedFixVersions,
+      search,
+      personFilter,
+      stageFilter,
+      linkFilter,
+      labelFilter,
+      stalledOnly,
+      sortByDwell,
+      includeNativeTasks
+    });
+  });
+
+  $effect(() => {
+    const timer = setInterval(() => {
+      syncClockMs = Date.now();
+    }, 30_000);
+    return () => clearInterval(timer);
+  });
+
+  const syncLabel = $derived(formatRelativeSyncTime(snapshot?.fetchedAt, syncClockMs));
 
   const rosterPeople = $derived([...(project.people ?? [])].sort((a, b) => a.name.localeCompare(b.name)));
   const peopleById = $derived(new Map(rosterPeople.map((person) => [person.id, person])));
@@ -324,6 +394,7 @@
       ...snapshot,
       items: snapshot.items.map((entry) => (entry.issue.key === updated.key ? { ...entry, issue: updated } : entry))
     };
+    cache?.patchIssue(project.projectId, updated);
   }
 
   async function handleStatusChange(entry: GitHubExecutionItem, nextOptionId: string, selectEl?: HTMLSelectElement) {
@@ -523,6 +594,9 @@
           Reconcile
         </Button>
         {#if activeTab === 'queue'}
+          {#if syncLabel}
+            <span class="text-[11px] text-muted-foreground" title={snapshot?.fetchedAt}>{syncLabel}</span>
+          {/if}
           <Button
             size="sm"
             variant="secondary"
@@ -589,8 +663,11 @@
     {/if}
   {:else if activeTab === 'people'}
     <PeopleActivityPanel
+      projectId={project.projectId}
       {application}
       {includeNativeTasks}
+      {cache}
+      {cacheVersion}
       onToggleNativeTasks={(value: boolean) => (includeNativeTasks = value)}
       {onJumpToPlanItem}
       onFilterQueueByPerson={handleFilterFromPeople}

@@ -26,6 +26,7 @@
     disabled,
     onCommand,
     onSelectItem,
+    onGitHubMutated,
     onClose
   }: {
     project: WbsProject;
@@ -34,6 +35,7 @@
     disabled: boolean;
     onCommand: (command: WbsCommand, selection?: string) => Promise<boolean>;
     onSelectItem: (itemId: string) => void;
+    onGitHubMutated?: () => void;
     onClose: () => void;
   } = $props();
 
@@ -152,6 +154,7 @@
         fixVersion: value
       });
       if (!response.ok) throw new Error(response.error.message);
+      onGitHubMutated?.();
       await loadReconciliation();
     } catch (reason) {
       error = reason instanceof Error ? reason.message : 'Could not update Fix Version in GitHub.';
