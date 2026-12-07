@@ -2,9 +2,12 @@ import { createHash } from 'node:crypto';
 import { env } from '$env/dynamic/private';
 import {
   DEFAULT_DWELL_THRESHOLD_HOURS,
+  GITHUB_FIX_VERSION_ALL,
+  GITHUB_FIX_VERSION_NONE,
   deriveActiveNativeTasks,
   formatGitHubIssueRef,
   inferDefaultStatusRoles,
+  normalizeFixVersionSelection,
   normalizeGitHubHandle,
   normalizeGitHubRepo,
   type ExecutionLinkedWbsSummary,
@@ -102,6 +105,7 @@ export interface GitHubServiceDependencies {
   executeCommand?: typeof executeCommand;
   cache?: GitHubReadCache | null;
   forceRefresh?: boolean;
+  fixVersions?: readonly string[];
 }
 
 export interface CreateAndLinkIssueRequest {
@@ -299,7 +303,7 @@ async function fetchProjectSchemaCached(
   return fresh;
 }
 
-async function fetchInScopeProjectItemsCached(
+async function fetchProjectItemsMetadataCached(
   client: GitHubClient,
   cache: GitHubReadCache | undefined,
   cacheScope: string,
@@ -307,18 +311,94 @@ async function fetchInScopeProjectItemsCached(
   nowMs: number,
   forceRefresh: boolean
 ): Promise<RawGitHubProjectItem[]> {
-  const activeFixLower = githubConfig.activeFixVersion.toLowerCase();
-  const key = `${cacheScope}:in-scope:${githubConfig.projectId}:${githubConfig.fixVersionFieldId}:${activeFixLower}`;
+  const key = `${cacheScope}:in-scope:${githubConfig.projectId}:metadata:${githubConfig.fixVersionFieldId}`;
   if (!forceRefresh) {
     const cached = cache?.get<RawGitHubProjectItem[]>(key, nowMs);
     if (cached) return cached;
   }
-  // 2-phase fetch: lightweight metadata across the board, then batch-hydrate only active Fix Version issues.
   const metadata = await client.listProjectItemsMetadata(githubConfig.projectId, githubConfig.fixVersionFieldId);
-  const matching = metadata.filter((item) => (item.fixVersion ?? '').toLowerCase() === activeFixLower);
+  cache?.set(key, metadata, EXECUTION_ITEMS_CACHE_TTL_MS, nowMs);
+  return metadata;
+}
+
+function filterMetadataByFixVersions(
+  metadata: readonly RawGitHubProjectItem[],
+  selectedFixVersions: readonly string[]
+): RawGitHubProjectItem[] {
+  if (selectedFixVersions.includes(GITHUB_FIX_VERSION_ALL)) {
+    return [...metadata];
+  }
+  const includeNone = selectedFixVersions.includes(GITHUB_FIX_VERSION_NONE);
+  const wantedLower = new Set(
+    selectedFixVersions
+      .filter((entry) => entry !== GITHUB_FIX_VERSION_ALL && entry !== GITHUB_FIX_VERSION_NONE)
+      .map((entry) => entry.toLowerCase())
+  );
+  return metadata.filter((item) => {
+    const value = item.fixVersion?.trim();
+    if (!value) return includeNone;
+    return wantedLower.has(value.toLowerCase());
+  });
+}
+
+function collectAvailableFixVersions(
+  schemaOptions: readonly GitHubSingleSelectOption[],
+  metadata: readonly RawGitHubProjectItem[],
+  activeFixVersion: string
+): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  const push = (value: string | undefined) => {
+    const trimmed = value?.trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    ordered.push(trimmed);
+  };
+  for (const option of schemaOptions) {
+    push(option.name);
+  }
+  push(activeFixVersion);
+  const extras: string[] = [];
+  for (const item of metadata) {
+    const trimmed = item.fixVersion?.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    extras.push(trimmed);
+  }
+  extras.sort((a, b) => a.localeCompare(b));
+  return [...ordered, ...extras];
+}
+
+async function fetchInScopeProjectItemsCached(
+  client: GitHubClient,
+  cache: GitHubReadCache | undefined,
+  cacheScope: string,
+  githubConfig: ProjectGitHubConfig,
+  nowMs: number,
+  forceRefresh: boolean,
+  fixVersions?: readonly string[]
+): Promise<{ items: RawGitHubProjectItem[]; metadata: RawGitHubProjectItem[]; selectedFixVersions: string[] }> {
+  const selectedFixVersions = normalizeFixVersionSelection(fixVersions, githubConfig.activeFixVersion);
+  const selectionKey = selectedFixVersions
+    .map((entry) => entry.toLowerCase())
+    .sort()
+    .join('|');
+  const hydratedKey = `${cacheScope}:in-scope:${githubConfig.projectId}:hydrated:${githubConfig.fixVersionFieldId}:${selectionKey}`;
+
+  const metadata = await fetchProjectItemsMetadataCached(client, cache, cacheScope, githubConfig, nowMs, forceRefresh);
+  if (!forceRefresh) {
+    const cached = cache?.get<RawGitHubProjectItem[]>(hydratedKey, nowMs);
+    if (cached) return { items: cached, metadata, selectedFixVersions };
+  }
+  // 2-phase fetch: lightweight metadata across the board, then batch-hydrate only the requested Fix Version slice.
+  const matching = filterMetadataByFixVersions(metadata, selectedFixVersions);
   const hydrated = await client.hydrateProjectItems(githubConfig.projectId, matching);
-  cache?.set(key, hydrated, EXECUTION_ITEMS_CACHE_TTL_MS, nowMs);
-  return hydrated;
+  cache?.set(hydratedKey, hydrated, EXECUTION_ITEMS_CACHE_TTL_MS, nowMs);
+  return { items: hydrated, metadata, selectedFixVersions };
 }
 
 async function fetchOpenReviewPrsCached(
@@ -857,15 +937,30 @@ export async function getExecutionSnapshot(
     const now = dependencies.now?.() ?? new Date();
     const nowMs = now.getTime();
     const today = now.toISOString().slice(0, 10);
-    const [schema, inScopeProjectItems] = await Promise.all([
+    const [schema, executionItems] = await Promise.all([
       fetchProjectSchemaCached(client, cache, cacheScope, githubConfig.projectId, nowMs, forceRefresh),
-      fetchInScopeProjectItemsCached(client, cache, cacheScope, githubConfig, nowMs, forceRefresh)
+      fetchInScopeProjectItemsCached(
+        client,
+        cache,
+        cacheScope,
+        githubConfig,
+        nowMs,
+        forceRefresh,
+        dependencies.fixVersions
+      )
     ]);
     const statusOptions = schema.statusField?.options ?? [];
+    const fixField = schema.fields.find((field) => field.id === githubConfig.fixVersionFieldId);
+    const fixVersionOptions = fixField?.options ?? [];
+    const availableFixVersions = collectAvailableFixVersions(
+      fixVersionOptions,
+      executionItems.metadata,
+      githubConfig.activeFixVersion
+    );
     const roles = resolveStatusRoles(githubConfig, statusOptions);
     const linkIndex = buildWbsLinkIndex(project);
 
-    const items: GitHubExecutionItem[] = inScopeProjectItems.map((raw) => {
+    const items: GitHubExecutionItem[] = executionItems.items.map((raw) => {
       const overlay = toOverlay(raw, githubConfig, roles.doneStatusNames, nowMs);
       return {
         issue: overlay,
@@ -882,6 +977,10 @@ export async function getExecutionSnapshot(
       revision,
       org: githubConfig.org,
       activeFixVersion: githubConfig.activeFixVersion,
+      fixVersionFieldType: githubConfig.fixVersionFieldType,
+      fixVersionOptions,
+      availableFixVersions,
+      selectedFixVersions: executionItems.selectedFixVersions,
       ...(schema.statusField ? { statusFieldId: schema.statusField.id } : {}),
       statusOptions,
       activeStatusNames: roles.activeStatusNames,
@@ -1151,8 +1250,8 @@ export async function getPeopleSummary(
     const schedule = calculateSchedule(project);
     const activeNativeTasks = deriveActiveNativeTasks(project, schedule, today);
 
-    const inScopeItems: { raw: RawGitHubProjectItem; executionItem: GitHubExecutionItem }[] = inScopeProjectItems.map(
-      (raw) => {
+    const inScopeItems: { raw: RawGitHubProjectItem; executionItem: GitHubExecutionItem }[] =
+      inScopeProjectItems.items.map((raw) => {
         const overlay = toOverlay(raw, githubConfig, roles.doneStatusNames, nowMs);
         return {
           raw,
@@ -1161,8 +1260,7 @@ export async function getPeopleSummary(
             linkedWbsItems: linkIndex.byIssueKey.get(overlay.key) ?? []
           }
         };
-      }
-    );
+      });
 
     const sinceMs = sinceDate.getTime();
     const untilMs = untilDate.getTime();

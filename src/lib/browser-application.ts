@@ -136,6 +136,10 @@ export function createPlanApplication(selectedProject: () => string): PlanApplic
     async loadGitHubExecution(options) {
       const params = new URLSearchParams({ project: selectedProject() });
       if (options?.forceRefresh) params.set('refresh', '1');
+      for (const fixVersion of options?.fixVersions ?? []) {
+        const trimmed = fixVersion.trim();
+        if (trimmed) params.append('fixVersion', trimmed);
+      }
       const parsed = parseGitHubExecutionResponse(await requestJson(`/api/github/execution?${params}`));
       if (!parsed.ok) throw new Error(parsed.error);
       return parsed.value;

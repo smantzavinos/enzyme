@@ -58,7 +58,10 @@ export interface PlanApplication {
     number: number;
     fixVersion: string | null;
   }) => Promise<GitHubMutationItemResponse>;
-  loadGitHubExecution: (options?: { forceRefresh?: boolean }) => Promise<GitHubExecutionResponse>;
+  loadGitHubExecution: (options?: {
+    forceRefresh?: boolean;
+    fixVersions?: string[];
+  }) => Promise<GitHubExecutionResponse>;
   updateGitHubStatus: (request: {
     repo: string;
     number: number;

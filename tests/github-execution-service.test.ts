@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { GITHUB_FIX_VERSION_ALL, GITHUB_FIX_VERSION_NONE } from '../src/lib/github';
 import {
   createGitHubReadCache,
   getExecutionSnapshot,
@@ -319,5 +320,56 @@ describe('GitHub Slice 2 services (UC-4 to UC-6)', () => {
       expect(exec3.items.find((entry) => entry.issue.key === 'acme/platform#11')?.issue.status).toBe('In Progress');
     }
     expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(3);
+  });
+
+  it('filters execution snapshots by multiple Fix Versions, No Fix Version, and All while reusing board metadata cache', async () => {
+    const cache = createGitHubReadCache();
+    state.requestLog = [];
+
+    // Default loads activeFixVersion (v2.4) and exposes availableFixVersions + fixVersionOptions
+    const defaultSnap = await getExecutionSnapshot('plan.json', { ...deps(), cache });
+    expect(defaultSnap.ok).toBe(true);
+    if (!defaultSnap.ok) return;
+    expect(defaultSnap.selectedFixVersions).toEqual(['v2.4']);
+    expect(defaultSnap.availableFixVersions).toEqual(['v2.4', 'v2.5']);
+    expect(defaultSnap.fixVersionOptions?.map((o) => o.name)).toEqual(['v2.4', 'v2.5']);
+    expect(defaultSnap.items.map((e) => e.issue.ref.number).sort((a, b) => a - b)).toEqual([10, 11]);
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
+
+    // Selecting v2.5 + No Fix Version reuses cached board metadata (still 1 ListProjectItemsMetadata call)
+    const multiSnap = await getExecutionSnapshot('plan.json', {
+      ...deps(),
+      cache,
+      fixVersions: ['v2.5', GITHUB_FIX_VERSION_NONE]
+    });
+    expect(multiSnap.ok).toBe(true);
+    if (!multiSnap.ok) return;
+    expect(multiSnap.selectedFixVersions).toEqual(['v2.5', GITHUB_FIX_VERSION_NONE]);
+    expect(multiSnap.items.map((e) => e.issue.ref.number).sort((a, b) => a - b)).toEqual([12, 13]);
+    expect(multiSnap.items.find((e) => e.issue.ref.number === 13)?.issue.fixVersion).toBeUndefined();
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
+
+    // Selecting No Fix Version alone returns only #13
+    const noneSnap = await getExecutionSnapshot('plan.json', {
+      ...deps(),
+      cache,
+      fixVersions: [GITHUB_FIX_VERSION_NONE]
+    });
+    expect(noneSnap.ok).toBe(true);
+    if (!noneSnap.ok) return;
+    expect(noneSnap.items.map((e) => e.issue.ref.number)).toEqual([13]);
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
+
+    // Selecting All returns every board item (#10, #11, #12, #13)
+    const allSnap = await getExecutionSnapshot('plan.json', {
+      ...deps(),
+      cache,
+      fixVersions: [GITHUB_FIX_VERSION_ALL]
+    });
+    expect(allSnap.ok).toBe(true);
+    if (!allSnap.ok) return;
+    expect(allSnap.selectedFixVersions).toEqual([GITHUB_FIX_VERSION_ALL]);
+    expect(allSnap.items.map((e) => e.issue.ref.number).sort((a, b) => a - b)).toEqual([10, 11, 12, 13]);
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
   });
 });

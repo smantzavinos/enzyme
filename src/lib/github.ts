@@ -5,6 +5,28 @@ export const GITHUB_HANDLE_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-
 export const GITHUB_REPO_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 export const MAX_GITHUB_ISSUES_PER_ITEM = 20;
 export const DEFAULT_DWELL_THRESHOLD_HOURS = 48;
+export const GITHUB_FIX_VERSION_NONE = '__none__';
+export const GITHUB_FIX_VERSION_ALL = '__all__';
+
+export function normalizeFixVersionSelection(raw: readonly string[] | undefined, defaultFixVersion: string): string[] {
+  if (!raw) return [defaultFixVersion];
+  const cleaned = raw.map((entry) => entry.trim()).filter(Boolean);
+  if (cleaned.length === 0) return [defaultFixVersion];
+  if (cleaned.some((entry) => entry.toLowerCase() === GITHUB_FIX_VERSION_ALL)) {
+    return [GITHUB_FIX_VERSION_ALL];
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of cleaned) {
+    const lower = entry.toLowerCase();
+    const canonical = lower === GITHUB_FIX_VERSION_NONE ? GITHUB_FIX_VERSION_NONE : entry;
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      result.push(canonical);
+    }
+  }
+  return result.length > 0 ? result : [defaultFixVersion];
+}
 
 export interface GitHubIssueReference {
   repo: string;
@@ -211,6 +233,10 @@ export type GitHubExecutionResponse =
       revision: string;
       org: string;
       activeFixVersion: string;
+      fixVersionFieldType?: GitHubFixVersionFieldType;
+      fixVersionOptions?: GitHubSingleSelectOption[];
+      availableFixVersions?: string[];
+      selectedFixVersions?: string[];
       statusFieldId?: string;
       statusOptions: GitHubSingleSelectOption[];
       activeStatusNames: string[];
@@ -880,6 +906,38 @@ export function parseGitHubExecutionResponse(
     if (!parsed) return { ok: false, error: 'Invalid active native task.' };
     activeNativeTasks.push(parsed);
   }
+  let fixVersionOptions: GitHubSingleSelectOption[] | undefined;
+  if (body.fixVersionOptions !== undefined) {
+    if (!Array.isArray(body.fixVersionOptions)) return { ok: false, error: 'Invalid fix version options.' };
+    fixVersionOptions = [];
+    for (const opt of body.fixVersionOptions) {
+      const parsed = parseOption(opt);
+      if (!parsed) return { ok: false, error: 'Invalid fix version option.' };
+      fixVersionOptions.push(parsed);
+    }
+  }
+  let availableFixVersions: string[] | undefined;
+  if (body.availableFixVersions !== undefined) {
+    if (
+      !Array.isArray(body.availableFixVersions) ||
+      !body.availableFixVersions.every((entry): entry is string => typeof entry === 'string')
+    )
+      return { ok: false, error: 'Invalid available fix versions.' };
+    availableFixVersions = body.availableFixVersions;
+  }
+  let selectedFixVersions: string[] | undefined;
+  if (body.selectedFixVersions !== undefined) {
+    if (
+      !Array.isArray(body.selectedFixVersions) ||
+      !body.selectedFixVersions.every((entry): entry is string => typeof entry === 'string')
+    )
+      return { ok: false, error: 'Invalid selected fix versions.' };
+    selectedFixVersions = body.selectedFixVersions;
+  }
+  const fixVersionFieldType =
+    body.fixVersionFieldType === 'single-select' || body.fixVersionFieldType === 'text'
+      ? body.fixVersionFieldType
+      : undefined;
   return {
     ok: true,
     value: {
@@ -888,6 +946,10 @@ export function parseGitHubExecutionResponse(
       revision: body.revision,
       org: body.org,
       activeFixVersion: body.activeFixVersion,
+      ...(fixVersionFieldType ? { fixVersionFieldType } : {}),
+      ...(fixVersionOptions ? { fixVersionOptions } : {}),
+      ...(availableFixVersions ? { availableFixVersions } : {}),
+      ...(selectedFixVersions ? { selectedFixVersions } : {}),
       ...(typeof body.statusFieldId === 'string' ? { statusFieldId: body.statusFieldId } : {}),
       statusOptions,
       activeStatusNames: body.activeStatusNames,

@@ -100,4 +100,40 @@ describe('live plan transport', () => {
       )
     ).rejects.toThrow('Reload the current revision.');
   });
+
+  it('serializes repeatable fixVersion query parameters when loading GitHub execution snapshots', async () => {
+    const fetchMock = respond({
+      ok: true,
+      projectId: project.projectId,
+      revision: 'rev-1',
+      org: 'acme',
+      activeFixVersion: 'v2.4',
+      fixVersionFieldType: 'single-select',
+      fixVersionOptions: [
+        { id: 'fv_2_4', name: 'v2.4' },
+        { id: 'fv_2_5', name: 'v2.5' }
+      ],
+      availableFixVersions: ['v2.4', 'v2.5'],
+      selectedFixVersions: ['v2.4', '__none__'],
+      statusOptions: [{ id: 'opt_ready', name: 'Ready' }],
+      activeStatusNames: ['Ready'],
+      doneStatusNames: ['Done'],
+      defaultDwellThresholdHours: 48,
+      items: [],
+      activeNativeTasks: []
+    });
+    const result = await createPlanApplication(() => 'plan.json').loadGitHubExecution({
+      forceRefresh: true,
+      fixVersions: ['v2.4', '__none__']
+    });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      '/api/github/execution?project=plan.json&refresh=1&fixVersion=v2.4&fixVersion=__none__',
+      undefined
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.availableFixVersions).toEqual(['v2.4', 'v2.5']);
+      expect(result.selectedFixVersions).toEqual(['v2.4', '__none__']);
+    }
+  });
 });
