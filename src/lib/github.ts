@@ -244,6 +244,7 @@ export type GitHubExecutionResponse =
       defaultDwellThresholdHours: number;
       items: GitHubExecutionItem[];
       activeNativeTasks: ActiveNativeTask[];
+      fetchedAt?: string;
     }
   | { ok: false; error: GitHubErrorBody };
 
@@ -315,6 +316,7 @@ export type GitHubPeopleSummaryResponse =
       people: GitHubPersonSummary[];
       unassigned: GitHubExecutionItem[];
       teamActivity: GitHubActivityEvent[];
+      fetchedAt?: string;
     }
   | { ok: false; error: GitHubErrorBody };
 
@@ -956,7 +958,8 @@ export function parseGitHubExecutionResponse(
       doneStatusNames: body.doneStatusNames,
       defaultDwellThresholdHours: body.defaultDwellThresholdHours,
       items,
-      activeNativeTasks
+      activeNativeTasks,
+      ...(typeof body.fetchedAt === 'string' ? { fetchedAt: body.fetchedAt } : {})
     }
   };
 }
@@ -1161,7 +1164,8 @@ export function parseGitHubPeopleSummaryResponse(
       until: body.until,
       people,
       unassigned,
-      teamActivity
+      teamActivity,
+      ...(typeof body.fetchedAt === 'string' ? { fetchedAt: body.fetchedAt } : {})
     }
   };
 }

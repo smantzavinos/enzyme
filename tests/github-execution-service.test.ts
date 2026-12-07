@@ -8,8 +8,12 @@ import {
   createGitHubReadCache,
   getExecutionSnapshot,
   getGitHubIssueDetails,
+  getGitHubProjectSchema,
   getPeopleSummary,
+  listOrgGitHubProjects,
+  reconcileGitHub,
   updateGitHubItemAssignees,
+  updateGitHubItemFixVersion,
   updateGitHubItemStatus,
   type GitHubServiceDependencies
 } from '../src/lib/server/github-service';
@@ -286,28 +290,37 @@ describe('GitHub Slice 2 services (UC-4 to UC-6)', () => {
     expect(ada.activity.some((ev) => ev.kind === 'commit-group' && ev.repo === 'acme/ui-web')).toBe(true);
   });
 
-  it('reuses short-TTL server cache across tabs, bypasses on forceRefresh, and invalidates on mutation', async () => {
+  it('reuses server cache across tabs, bypasses on forceRefresh, and write-through patches on mutation', async () => {
     const cache = createGitHubReadCache();
     state.requestLog = [];
 
-    // 1) Load Queue & Delivery -> populates schema + in-scope project items cache
+    // 1) Load Queue & Delivery -> populates schema + board metadata + per-issue entity cache
     const exec1 = await getExecutionSnapshot('plan.json', { ...deps(), cache });
     expect(exec1.ok).toBe(true);
+    if (exec1.ok) {
+      expect(exec1.fetchedAt).toBe(NOW_ISO);
+    }
     expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
     expect(state.requestLog.filter((e) => e.operation === 'GetProjectSchema')).toHaveLength(1);
+    expect(state.requestLog.filter((e) => e.operation === 'HydrateProjectIssues')).toHaveLength(1);
 
-    // 2) Switch to People & Activity -> reuses cached schema + in-scope project items
+    // 2) Switch to People & Activity -> reuses cached schema + board metadata + hydrated entities
     const people1 = await getPeopleSummary('plan.json', undefined, undefined, { ...deps(), cache });
     expect(people1.ok).toBe(true);
+    if (people1.ok) {
+      expect(people1.fetchedAt).toBe(NOW_ISO);
+    }
     expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
     expect(state.requestLog.filter((e) => e.operation === 'GetProjectSchema')).toHaveLength(1);
+    expect(state.requestLog.filter((e) => e.operation === 'HydrateProjectIssues')).toHaveLength(1);
 
     // 3) Explicit forceRefresh bypasses cache
     const exec2 = await getExecutionSnapshot('plan.json', { ...deps(), cache, forceRefresh: true });
     expect(exec2.ok).toBe(true);
     expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(2);
+    expect(state.requestLog.filter((e) => e.operation === 'HydrateProjectIssues')).toHaveLength(2);
 
-    // 4) Mutation invalidates in-scope items cache so next read fetches fresh state
+    // 4) Mutation write-through patches cached metadata + issue entity without re-listing or re-hydrating the board
     const moved = await updateGitHubItemStatus(
       'plan.json',
       { repo: 'acme/platform', number: 11, projectItemId: 'PVTI_11', statusOptionId: 'opt_in_progress' },
@@ -319,7 +332,198 @@ describe('GitHub Slice 2 services (UC-4 to UC-6)', () => {
     if (exec3.ok) {
       expect(exec3.items.find((entry) => entry.issue.key === 'acme/platform#11')?.issue.status).toBe('In Progress');
     }
-    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(3);
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(2);
+    expect(state.requestLog.filter((e) => e.operation === 'HydrateProjectIssues')).toHaveLength(2);
+  });
+
+  it('incrementally hydrates only uncached issues across Fix Version switches and serves issue details with zero extra calls', async () => {
+    const cache = createGitHubReadCache();
+    state.requestLog = [];
+
+    // Load v2.4 -> hydrates #10 and #11
+    const v24 = await getExecutionSnapshot('plan.json', { ...deps(), cache, fixVersions: ['v2.4'] });
+    expect(v24.ok).toBe(true);
+    const hydrate1 = state.requestLog.filter((e) => e.operation === 'HydrateProjectIssues');
+    expect(hydrate1).toHaveLength(1);
+    expect([...(hydrate1[0]?.hydratedIds ?? [])].sort()).toEqual(['I_10', 'I_11']);
+
+    // Expand selection to v2.4 + v2.5 -> only hydrates the missing v2.5 item (#12), NOT #10/#11
+    const combined = await getExecutionSnapshot('plan.json', { ...deps(), cache, fixVersions: ['v2.4', 'v2.5'] });
+    expect(combined.ok).toBe(true);
+    if (combined.ok) {
+      expect(combined.items.map((entry) => entry.issue.ref.number).sort((a, b) => a - b)).toEqual([10, 11, 12]);
+    }
+    const hydrate2 = state.requestLog.filter((e) => e.operation === 'HydrateProjectIssues');
+    expect(hydrate2).toHaveLength(2);
+    expect(hydrate2[1]?.hydratedIds).toEqual(['I_12']);
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
+
+    // Opening details drawer for already-hydrated #10 makes ZERO additional GitHub calls
+    const countBeforeDetails = state.requestLog.length;
+    const details = await getGitHubIssueDetails('plan.json', 'acme', 'platform', 10, { ...deps(), cache });
+    expect(details.ok).toBe(true);
+    if (details.ok) {
+      expect(details.issue.ref.number).toBe(10);
+      expect(details.pullRequests.length).toBeGreaterThan(0);
+    }
+    expect(state.requestLog).toHaveLength(countBeforeDetails);
+
+    // Explicit forceRefresh on issue details hits GitHub
+    const forcedDetails = await getGitHubIssueDetails('plan.json', 'acme', 'platform', 10, {
+      ...deps(),
+      cache,
+      forceRefresh: true
+    });
+    expect(forcedDetails.ok).toBe(true);
+    expect(state.requestLog.length).toBeGreaterThan(countBeforeDetails);
+  });
+
+  it('write-through patches Fix Version and assignee mutations into cached board metadata and entities', async () => {
+    const cache = createGitHubReadCache();
+    state.requestLog = [];
+
+    const initial = await getExecutionSnapshot('plan.json', { ...deps(), cache, fixVersions: ['v2.4'] });
+    expect(initial.ok).toBe(true);
+    if (!initial.ok) return;
+    expect(initial.items.map((e) => e.issue.ref.number).sort((a, b) => a - b)).toEqual([10, 11]);
+
+    // Move #12 from v2.5 into v2.4
+    const fixUpdated = await updateGitHubItemFixVersion(
+      'plan.json',
+      { repo: 'acme/platform', number: 12, fixVersion: 'v2.4' },
+      { ...deps(), cache }
+    );
+    expect(fixUpdated.ok).toBe(true);
+
+    // Next v2.4 snapshot includes #12 without re-querying metadata or re-hydrating
+    const afterFix = await getExecutionSnapshot('plan.json', { ...deps(), cache, fixVersions: ['v2.4'] });
+    expect(afterFix.ok).toBe(true);
+    if (afterFix.ok) {
+      expect(afterFix.items.map((e) => e.issue.ref.number).sort((a, b) => a - b)).toEqual([10, 11, 12]);
+    }
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
+    expect(state.requestLog.filter((e) => e.operation === 'HydrateProjectIssues')).toHaveLength(1);
+
+    // Update assignees on #11 -> patched into entity cache immediately
+    const reassigned = await updateGitHubItemAssignees(
+      'plan.json',
+      { repo: 'acme/platform', number: 11, assignees: ['grace'] },
+      { ...deps(), cache }
+    );
+    expect(reassigned.ok).toBe(true);
+    const countBeforeDetails = state.requestLog.length;
+    const details = await getGitHubIssueDetails('plan.json', 'acme', 'platform', 11, { ...deps(), cache });
+    expect(details.ok).toBe(true);
+    if (details.ok) {
+      expect(details.issue.assignees).toEqual(['grace']);
+    }
+    expect(state.requestLog).toHaveLength(countBeforeDetails);
+  });
+
+  it('deduplicates concurrent in-flight GitHub reads via singleflight', async () => {
+    const cache = createGitHubReadCache();
+    state.requestLog = [];
+
+    const [a, b] = await Promise.all([
+      getExecutionSnapshot('plan.json', { ...deps(), cache }),
+      getExecutionSnapshot('plan.json', { ...deps(), cache })
+    ]);
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(state.requestLog.filter((e) => e.operation === 'GetProjectSchema')).toHaveLength(1);
+    expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
+    expect(state.requestLog.filter((e) => e.operation === 'HydrateProjectIssues')).toHaveLength(1);
+  });
+
+  it('caches People & Activity PR/commit queries across bucketed rolling windows, plus org projects, schema, and reconcile', async () => {
+    const project = buildProject();
+    project.github = { ...project.github!, activeRepos: ['acme/auth-svc', 'acme/ui-web'] };
+    await writeFile(join(tempDir, 'plan.json'), `${JSON.stringify(project, null, 2)}\n`, 'utf8');
+    const cache = createGitHubReadCache();
+    state.requestLog = [];
+
+    const baseMs = Date.parse(NOW_ISO);
+    const p1 = await getPeopleSummary('plan.json', undefined, undefined, {
+      ...deps(),
+      cache,
+      now: () => new Date(baseMs)
+    });
+    expect(p1.ok).toBe(true);
+    const callsAfterFirstPeople = state.requestLog.length;
+    expect(callsAfterFirstPeople).toBeGreaterThan(0);
+
+    // 30 seconds later (same 2-minute bucket): zero additional GitHub calls
+    const p2 = await getPeopleSummary('plan.json', undefined, undefined, {
+      ...deps(),
+      cache,
+      now: () => new Date(baseMs + 30_000)
+    });
+    expect(p2.ok).toBe(true);
+    expect(state.requestLog).toHaveLength(callsAfterFirstPeople);
+
+    // Org projects and project schema are cached across repeated settings modal opens
+    const org1 = await listOrgGitHubProjects('acme', { ...deps(), cache, now: () => new Date(baseMs) });
+    expect(org1.ok).toBe(true);
+    const afterOrg1 = state.requestLog.length;
+    const org2 = await listOrgGitHubProjects('acme', { ...deps(), cache, now: () => new Date(baseMs + 10_000) });
+    expect(org2.ok).toBe(true);
+    expect(state.requestLog).toHaveLength(afterOrg1);
+
+    const schema1 = await getGitHubProjectSchema('PVT_acme_1', { ...deps(), cache, now: () => new Date(baseMs) });
+    expect(schema1.ok).toBe(true);
+    expect(state.requestLog).toHaveLength(afterOrg1); // already cached by getPeopleSummary
+
+    // Reconcile reuses board metadata + hydrated entities and caches tracking repo issues
+    const rec1 = await reconcileGitHub('plan.json', { ...deps(), cache, now: () => new Date(baseMs) });
+    expect(rec1.ok).toBe(true);
+    const afterRec1 = state.requestLog.length;
+    const rec2 = await reconcileGitHub('plan.json', { ...deps(), cache, now: () => new Date(baseMs + 15_000) });
+    expect(rec2.ok).toBe(true);
+    expect(state.requestLog).toHaveLength(afterRec1);
+  });
+
+  it('serves stale cached snapshots immediately and revalidates in the background (SWR)', async () => {
+    const cache = createGitHubReadCache();
+    state.requestLog = [];
+    const baseMs = Date.parse(NOW_ISO);
+
+    // Initial load at t=0
+    const snap1 = await getExecutionSnapshot('plan.json', { ...deps(), cache, now: () => new Date(baseMs) });
+    expect(snap1.ok).toBe(true);
+    if (!snap1.ok) return;
+    expect(snap1.items.find((e) => e.issue.ref.number === 11)?.issue.status).toBe('Ready');
+
+    // Simulate external GitHub change outside Enzyme
+    const issue11 = state.issues.find((i) => i.number === 11)!;
+    issue11.statusOptionId = 'opt_in_progress';
+
+    // At t = +4 minutes (past 3m fresh TTL, inside 15m stale TTL): returns stale cached data immediately
+    // and triggers background revalidation
+    const snap2 = await getExecutionSnapshot('plan.json', {
+      ...deps(),
+      cache,
+      now: () => new Date(baseMs + 4 * 60_000)
+    });
+    expect(snap2.ok).toBe(true);
+    if (snap2.ok) {
+      expect(snap2.items.find((e) => e.issue.ref.number === 11)?.issue.status).toBe('Ready');
+    }
+
+    // Wait a tick for the background SWR refresh to settle
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // Next read serves the refreshed background data with zero new GitHub calls
+    const callsAfterSwr = state.requestLog.length;
+    const snap3 = await getExecutionSnapshot('plan.json', {
+      ...deps(),
+      cache,
+      now: () => new Date(baseMs + 4 * 60_000 + 1_000)
+    });
+    expect(snap3.ok).toBe(true);
+    if (snap3.ok) {
+      expect(snap3.items.find((e) => e.issue.ref.number === 11)?.issue.status).toBe('In Progress');
+    }
+    expect(state.requestLog).toHaveLength(callsAfterSwr);
   });
 
   it('filters execution snapshots by multiple Fix Versions, No Fix Version, and All while reusing board metadata cache', async () => {

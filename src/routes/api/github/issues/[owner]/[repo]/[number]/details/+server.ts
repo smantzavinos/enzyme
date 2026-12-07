@@ -13,5 +13,8 @@ export const GET: RequestHandler = async ({ params, url }) => {
       { status: 400 }
     );
   }
-  return githubResultResponse(await getGitHubIssueDetails(projectFile, params.owner, params.repo, issueNumber));
+  const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+  return githubResultResponse(
+    await getGitHubIssueDetails(projectFile, params.owner, params.repo, issueNumber, { forceRefresh })
+  );
 };

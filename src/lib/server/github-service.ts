@@ -47,42 +47,133 @@ import {
 } from './github-client';
 import { executeCommand, loadProject } from './project-service';
 
-const SCHEMA_CACHE_TTL_MS = 5 * 60_000;
-const EXECUTION_ITEMS_CACHE_TTL_MS = 45_000;
-const OPEN_PRS_CACHE_TTL_MS = 45_000;
-const MAX_CACHE_ENTRIES = 200;
+const SCHEMA_FRESH_TTL_MS = 15 * 60_000;
+const SCHEMA_STALE_TTL_MS = 60 * 60_000;
+const ORG_PROJECTS_FRESH_TTL_MS = 15 * 60_000;
+const ORG_PROJECTS_STALE_TTL_MS = 60 * 60_000;
+const BOARD_METADATA_FRESH_TTL_MS = 3 * 60_000;
+const BOARD_METADATA_STALE_TTL_MS = 15 * 60_000;
+const ISSUE_ENTITY_FRESH_TTL_MS = 5 * 60_000;
+const ISSUE_ENTITY_STALE_TTL_MS = 20 * 60_000;
+const PRS_ACTIVITY_FRESH_TTL_MS = 2 * 60_000;
+const PRS_ACTIVITY_STALE_TTL_MS = 10 * 60_000;
+const TRACKING_ISSUES_FRESH_TTL_MS = 3 * 60_000;
+const TRACKING_ISSUES_STALE_TTL_MS = 15 * 60_000;
+const ACTIVITY_BUCKET_MS = 2 * 60_000;
+const MAX_CACHE_ENTRIES = 1_000;
 
 interface CacheEntry {
-  expiresAt: number;
   value: unknown;
+  fetchedAtMs: number;
+  freshUntil: number;
+  staleUntil: number;
+}
+
+export interface CacheReadResult<T> {
+  value: T;
+  fetchedAtMs: number;
+  stale: boolean;
+}
+
+export interface CacheLoadOptions {
+  freshTtlMs: number;
+  staleTtlMs?: number;
+  nowMs: number;
+  forceRefresh?: boolean;
 }
 
 export interface GitHubReadCache {
   get<T>(key: string, nowMs: number): T | undefined;
-  set<T>(key: string, value: T, ttlMs: number, nowMs: number): void;
+  getEntry<T>(key: string, nowMs: number): CacheReadResult<T> | undefined;
+  set<T>(key: string, value: T, freshTtlMs: number, nowMs: number, staleTtlMs?: number): void;
+  getOrLoad<T>(key: string, options: CacheLoadOptions, loader: () => Promise<T>): Promise<CacheReadResult<T>>;
+  runInFlight<T>(key: string, loader: () => Promise<T>): Promise<T>;
   invalidatePrefix(prefix: string): void;
   clear(): void;
 }
 
 export function createGitHubReadCache(): GitHubReadCache {
   const entries = new Map<string, CacheEntry>();
+  const inFlight = new Map<string, Promise<unknown>>();
+
+  const set = <T>(key: string, value: T, freshTtlMs: number, nowMs: number, staleTtlMs?: number): void => {
+    if (entries.size >= MAX_CACHE_ENTRIES && !entries.has(key)) {
+      const oldestKey = entries.keys().next().value;
+      if (oldestKey !== undefined) entries.delete(oldestKey);
+    }
+    const effectiveStaleTtlMs = Math.max(freshTtlMs, staleTtlMs ?? freshTtlMs);
+    entries.set(key, {
+      value,
+      fetchedAtMs: nowMs,
+      freshUntil: nowMs + freshTtlMs,
+      staleUntil: nowMs + effectiveStaleTtlMs
+    });
+  };
+
+  const getEntry = <T>(key: string, nowMs: number): CacheReadResult<T> | undefined => {
+    const hit = entries.get(key);
+    if (!hit) return undefined;
+    if (hit.staleUntil <= nowMs) {
+      entries.delete(key);
+      return undefined;
+    }
+    return {
+      value: hit.value as T,
+      fetchedAtMs: hit.fetchedAtMs,
+      stale: hit.freshUntil <= nowMs
+    };
+  };
+
+  const runInFlight = <T>(key: string, loader: () => Promise<T>): Promise<T> => {
+    const existing = inFlight.get(key);
+    if (existing) return existing as Promise<T>;
+    const promise = loader().finally(() => {
+      if (inFlight.get(key) === promise) inFlight.delete(key);
+    });
+    inFlight.set(key, promise);
+    return promise;
+  };
+
+  const getOrLoad = async <T>(
+    key: string,
+    options: CacheLoadOptions,
+    loader: () => Promise<T>
+  ): Promise<CacheReadResult<T>> => {
+    if (!options.forceRefresh) {
+      const hit = getEntry<T>(key, options.nowMs);
+      if (hit) {
+        if (hit.stale) {
+          // Stale-while-revalidate: serve immediately and refresh once in background.
+          void runInFlight(`swr:${key}`, async () => {
+            try {
+              const refreshed = await loader();
+              set(key, refreshed, options.freshTtlMs, options.nowMs, options.staleTtlMs);
+            } catch {
+              // Keep existing stale entry if background refresh fails transiently.
+            }
+          });
+        }
+        return hit;
+      }
+    }
+
+    const loadKey = options.forceRefresh ? `force:${key}:${options.nowMs}` : `load:${key}`;
+    return runInFlight(loadKey, async () => {
+      const value = await loader();
+      set(key, value, options.freshTtlMs, options.nowMs, options.staleTtlMs);
+      return { value, fetchedAtMs: options.nowMs, stale: false };
+    });
+  };
+
   return {
     get<T>(key: string, nowMs: number): T | undefined {
-      const hit = entries.get(key);
-      if (!hit) return undefined;
-      if (hit.expiresAt <= nowMs) {
-        entries.delete(key);
-        return undefined;
-      }
-      return hit.value as T;
+      const hit = getEntry<T>(key, nowMs);
+      return hit && !hit.stale ? hit.value : undefined;
     },
-    set<T>(key: string, value: T, ttlMs: number, nowMs: number): void {
-      if (entries.size >= MAX_CACHE_ENTRIES && !entries.has(key)) {
-        const oldestKey = entries.keys().next().value;
-        if (oldestKey !== undefined) entries.delete(oldestKey);
-      }
-      entries.set(key, { expiresAt: nowMs + ttlMs, value });
-    },
+    getEntry,
+    set,
+    getOrLoad,
+    runInFlight,
     invalidatePrefix(prefix: string): void {
       for (const key of entries.keys()) {
         if (key.startsWith(prefix)) entries.delete(key);
@@ -90,8 +181,21 @@ export function createGitHubReadCache(): GitHubReadCache {
     },
     clear(): void {
       entries.clear();
+      inFlight.clear();
     }
   };
+}
+
+async function loadWithCache<T>(
+  cache: GitHubReadCache | undefined,
+  key: string,
+  options: CacheLoadOptions,
+  loader: () => Promise<T>
+): Promise<CacheReadResult<T>> {
+  if (!cache) {
+    return { value: await loader(), fetchedAtMs: options.nowMs, stale: false };
+  }
+  return cache.getOrLoad(key, options, loader);
 }
 
 const defaultGitHubReadCache = createGitHubReadCache();
@@ -279,6 +383,22 @@ function buildCacheScope(config: GitHubConfiguration): string {
   return `${config.apiUrl}:${tokenHash}`;
 }
 
+function metadataCacheKey(cacheScope: string, projectId: string, fixVersionFieldId: string): string {
+  return `${cacheScope}:in-scope:${projectId}:metadata:${fixVersionFieldId}`;
+}
+
+function issueEntityKey(cacheScope: string, projectId: string, issueKey: string): string {
+  return `${cacheScope}:item:${projectId}:${issueKey}`;
+}
+
+function trackingIssuesCacheKey(cacheScope: string, trackingRepo: string): string {
+  return `${cacheScope}:tracking-issues:${trackingRepo.toLowerCase()}`;
+}
+
+function bucketTimestampMs(ms: number): number {
+  return Math.floor(ms / ACTIVITY_BUCKET_MS);
+}
+
 async function fetchProjectSchemaCached(
   client: GitHubClient,
   cache: GitHubReadCache | undefined,
@@ -291,16 +411,13 @@ async function fetchProjectSchemaCached(
   fields: GitHubProjectField[];
 }> {
   const key = `${cacheScope}:schema:${projectId}`;
-  if (!forceRefresh) {
-    const cached = cache?.get<{
-      statusField?: { id: string; name: string; options: GitHubSingleSelectOption[] };
-      fields: GitHubProjectField[];
-    }>(key, nowMs);
-    if (cached) return cached;
-  }
-  const fresh = await client.getProjectSchema(projectId);
-  cache?.set(key, fresh, SCHEMA_CACHE_TTL_MS, nowMs);
-  return fresh;
+  const result = await loadWithCache(
+    cache,
+    key,
+    { freshTtlMs: SCHEMA_FRESH_TTL_MS, staleTtlMs: SCHEMA_STALE_TTL_MS, nowMs, forceRefresh },
+    () => client.getProjectSchema(projectId)
+  );
+  return result.value;
 }
 
 async function fetchProjectItemsMetadataCached(
@@ -310,15 +427,150 @@ async function fetchProjectItemsMetadataCached(
   githubConfig: ProjectGitHubConfig,
   nowMs: number,
   forceRefresh: boolean
-): Promise<RawGitHubProjectItem[]> {
-  const key = `${cacheScope}:in-scope:${githubConfig.projectId}:metadata:${githubConfig.fixVersionFieldId}`;
-  if (!forceRefresh) {
-    const cached = cache?.get<RawGitHubProjectItem[]>(key, nowMs);
-    if (cached) return cached;
+): Promise<CacheReadResult<RawGitHubProjectItem[]>> {
+  const key = metadataCacheKey(cacheScope, githubConfig.projectId, githubConfig.fixVersionFieldId);
+  return loadWithCache(
+    cache,
+    key,
+    { freshTtlMs: BOARD_METADATA_FRESH_TTL_MS, staleTtlMs: BOARD_METADATA_STALE_TTL_MS, nowMs, forceRefresh },
+    () => client.listProjectItemsMetadata(githubConfig.projectId, githubConfig.fixVersionFieldId)
+  );
+}
+
+function mergeMetadataIntoHydrated(
+  entity: RawGitHubProjectItem,
+  meta: RawGitHubProjectItem,
+  metaNewer: boolean
+): RawGitHubProjectItem {
+  if (!metaNewer) return entity;
+  return {
+    ...entity,
+    ...(meta.projectItemId ? { projectItemId: meta.projectItemId } : {}),
+    ...(meta.fixVersion !== undefined ? { fixVersion: meta.fixVersion } : { fixVersion: undefined }),
+    ...(meta.status !== undefined ? { status: meta.status } : {}),
+    ...(meta.statusOptionId !== undefined ? { statusOptionId: meta.statusOptionId } : {})
+  };
+}
+
+function patchCachedProjectItem(
+  cache: GitHubReadCache | undefined,
+  cacheScope: string,
+  githubConfig: ProjectGitHubConfig,
+  updated: RawGitHubProjectItem,
+  nowMs: number,
+  options?: { invalidateTrackingIssues?: boolean }
+): void {
+  if (!cache) return;
+  const issueKey = formatGitHubIssueRef(updated.ref);
+  cache.set(
+    issueEntityKey(cacheScope, githubConfig.projectId, issueKey),
+    updated,
+    ISSUE_ENTITY_FRESH_TTL_MS,
+    nowMs,
+    ISSUE_ENTITY_STALE_TTL_MS
+  );
+  const metaKey = metadataCacheKey(cacheScope, githubConfig.projectId, githubConfig.fixVersionFieldId);
+  const metaEntry = cache.getEntry<RawGitHubProjectItem[]>(metaKey, nowMs);
+  if (metaEntry) {
+    const idx = metaEntry.value.findIndex((entry) => formatGitHubIssueRef(entry.ref) === issueKey);
+    const nextMeta =
+      idx >= 0
+        ? metaEntry.value.map((entry, i) => (i === idx ? updated : entry))
+        : updated.projectItemId
+          ? [...metaEntry.value, updated]
+          : metaEntry.value;
+    cache.set(metaKey, nextMeta, BOARD_METADATA_FRESH_TTL_MS, metaEntry.fetchedAtMs, BOARD_METADATA_STALE_TTL_MS);
   }
-  const metadata = await client.listProjectItemsMetadata(githubConfig.projectId, githubConfig.fixVersionFieldId);
-  cache?.set(key, metadata, EXECUTION_ITEMS_CACHE_TTL_MS, nowMs);
-  return metadata;
+  if (options?.invalidateTrackingIssues) {
+    cache.invalidatePrefix(trackingIssuesCacheKey(cacheScope, githubConfig.trackingRepo));
+  }
+}
+
+async function hydrateMatchingItemsCached(
+  client: GitHubClient,
+  cache: GitHubReadCache | undefined,
+  cacheScope: string,
+  projectId: string,
+  matching: readonly RawGitHubProjectItem[],
+  metadataFetchedAtMs: number,
+  nowMs: number,
+  forceRefresh: boolean
+): Promise<{ items: RawGitHubProjectItem[]; fetchedAtMs: number }> {
+  if (matching.length === 0) return { items: [], fetchedAtMs: metadataFetchedAtMs };
+
+  const resolvedByKey = new Map<string, RawGitHubProjectItem>();
+  const missing: RawGitHubProjectItem[] = [];
+  const staleToRevalidate: RawGitHubProjectItem[] = [];
+  let oldestFetchedAtMs = metadataFetchedAtMs;
+
+  for (const meta of matching) {
+    const key = formatGitHubIssueRef(meta.ref);
+    if (!forceRefresh && cache) {
+      const hit = cache.getEntry<RawGitHubProjectItem>(issueEntityKey(cacheScope, projectId, key), nowMs);
+      if (hit) {
+        resolvedByKey.set(key, mergeMetadataIntoHydrated(hit.value, meta, metadataFetchedAtMs > hit.fetchedAtMs));
+        if (hit.fetchedAtMs < oldestFetchedAtMs) oldestFetchedAtMs = hit.fetchedAtMs;
+        if (hit.stale) staleToRevalidate.push(meta);
+        continue;
+      }
+    }
+    missing.push(meta);
+  }
+
+  if (missing.length > 0) {
+    const missingKeys = missing
+      .map((item) => formatGitHubIssueRef(item.ref))
+      .sort()
+      .join(',');
+    const batchKey = forceRefresh
+      ? `force-hydrate:${cacheScope}:${projectId}:${nowMs}:${missingKeys}`
+      : `hydrate:${cacheScope}:${projectId}:${missingKeys}`;
+    const hydrate = async (): Promise<RawGitHubProjectItem[]> => {
+      const hydrated = await client.hydrateProjectItems(projectId, missing);
+      if (cache) {
+        for (const item of hydrated) {
+          cache.set(
+            issueEntityKey(cacheScope, projectId, formatGitHubIssueRef(item.ref)),
+            item,
+            ISSUE_ENTITY_FRESH_TTL_MS,
+            nowMs,
+            ISSUE_ENTITY_STALE_TTL_MS
+          );
+        }
+      }
+      return hydrated;
+    };
+    const freshlyHydrated = cache ? await cache.runInFlight(batchKey, hydrate) : await hydrate();
+    for (const item of freshlyHydrated) {
+      resolvedByKey.set(formatGitHubIssueRef(item.ref), item);
+    }
+  }
+
+  if (staleToRevalidate.length > 0 && cache) {
+    const staleKeys = staleToRevalidate
+      .map((item) => formatGitHubIssueRef(item.ref))
+      .sort()
+      .join(',');
+    void cache.runInFlight(`swr-hydrate:${cacheScope}:${projectId}:${staleKeys}`, async () => {
+      try {
+        const refreshed = await client.hydrateProjectItems(projectId, staleToRevalidate);
+        for (const item of refreshed) {
+          cache.set(
+            issueEntityKey(cacheScope, projectId, formatGitHubIssueRef(item.ref)),
+            item,
+            ISSUE_ENTITY_FRESH_TTL_MS,
+            nowMs,
+            ISSUE_ENTITY_STALE_TTL_MS
+          );
+        }
+      } catch {
+        // Keep stale entities if background revalidation fails transiently.
+      }
+    });
+  }
+
+  const ordered = matching.map((meta) => resolvedByKey.get(formatGitHubIssueRef(meta.ref)) ?? meta);
+  return { items: ordered, fetchedAtMs: oldestFetchedAtMs };
 }
 
 function filterMetadataByFixVersions(
@@ -381,24 +633,38 @@ async function fetchInScopeProjectItemsCached(
   nowMs: number,
   forceRefresh: boolean,
   fixVersions?: readonly string[]
-): Promise<{ items: RawGitHubProjectItem[]; metadata: RawGitHubProjectItem[]; selectedFixVersions: string[] }> {
+): Promise<{
+  items: RawGitHubProjectItem[];
+  metadata: RawGitHubProjectItem[];
+  selectedFixVersions: string[];
+  fetchedAtMs: number;
+}> {
   const selectedFixVersions = normalizeFixVersionSelection(fixVersions, githubConfig.activeFixVersion);
-  const selectionKey = selectedFixVersions
-    .map((entry) => entry.toLowerCase())
-    .sort()
-    .join('|');
-  const hydratedKey = `${cacheScope}:in-scope:${githubConfig.projectId}:hydrated:${githubConfig.fixVersionFieldId}:${selectionKey}`;
-
-  const metadata = await fetchProjectItemsMetadataCached(client, cache, cacheScope, githubConfig, nowMs, forceRefresh);
-  if (!forceRefresh) {
-    const cached = cache?.get<RawGitHubProjectItem[]>(hydratedKey, nowMs);
-    if (cached) return { items: cached, metadata, selectedFixVersions };
-  }
-  // 2-phase fetch: lightweight metadata across the board, then batch-hydrate only the requested Fix Version slice.
-  const matching = filterMetadataByFixVersions(metadata, selectedFixVersions);
-  const hydrated = await client.hydrateProjectItems(githubConfig.projectId, matching);
-  cache?.set(hydratedKey, hydrated, EXECUTION_ITEMS_CACHE_TTL_MS, nowMs);
-  return { items: hydrated, metadata, selectedFixVersions };
+  const metadataResult = await fetchProjectItemsMetadataCached(
+    client,
+    cache,
+    cacheScope,
+    githubConfig,
+    nowMs,
+    forceRefresh
+  );
+  const matching = filterMetadataByFixVersions(metadataResult.value, selectedFixVersions);
+  const hydratedResult = await hydrateMatchingItemsCached(
+    client,
+    cache,
+    cacheScope,
+    githubConfig.projectId,
+    matching,
+    metadataResult.fetchedAtMs,
+    nowMs,
+    forceRefresh
+  );
+  return {
+    items: hydratedResult.items,
+    metadata: metadataResult.value,
+    selectedFixVersions,
+    fetchedAtMs: hydratedResult.fetchedAtMs
+  };
 }
 
 async function fetchOpenReviewPrsCached(
@@ -409,21 +675,38 @@ async function fetchOpenReviewPrsCached(
   mappedHandles: readonly string[],
   nowMs: number,
   forceRefresh: boolean
-): Promise<GitHubLinkedPullRequest[]> {
+): Promise<CacheReadResult<GitHubLinkedPullRequest[]>> {
   const activeRepos = githubConfig.activeRepos?.length ? [...githubConfig.activeRepos].sort() : undefined;
   const scopePart = activeRepos
     ? `repos:${activeRepos.join(',')}`
     : `org:${githubConfig.org}:${[...mappedHandles].sort().join(',')}`;
   const key = `${cacheScope}:open-prs:${scopePart}`;
-  if (!forceRefresh) {
-    const cached = cache?.get<GitHubLinkedPullRequest[]>(key, nowMs);
-    if (cached) return cached;
-  }
-  const fresh = activeRepos
-    ? await client.listRepoOpenPullRequests(activeRepos)
-    : await client.listOrgOpenPullRequests(githubConfig.org, mappedHandles);
-  cache?.set(key, fresh, OPEN_PRS_CACHE_TTL_MS, nowMs);
-  return fresh;
+  return loadWithCache(
+    cache,
+    key,
+    { freshTtlMs: PRS_ACTIVITY_FRESH_TTL_MS, staleTtlMs: PRS_ACTIVITY_STALE_TTL_MS, nowMs, forceRefresh },
+    () =>
+      activeRepos
+        ? client.listRepoOpenPullRequests(activeRepos)
+        : client.listOrgOpenPullRequests(githubConfig.org, mappedHandles)
+  );
+}
+
+async function fetchOpenTrackingIssuesCached(
+  client: GitHubClient,
+  cache: GitHubReadCache | undefined,
+  cacheScope: string,
+  trackingRepo: string,
+  nowMs: number,
+  forceRefresh: boolean
+): Promise<CacheReadResult<RawGitHubOpenIssue[]>> {
+  const key = trackingIssuesCacheKey(cacheScope, trackingRepo);
+  return loadWithCache(
+    cache,
+    key,
+    { freshTtlMs: TRACKING_ISSUES_FRESH_TTL_MS, staleTtlMs: TRACKING_ISSUES_STALE_TTL_MS, nowMs, forceRefresh },
+    () => client.listOpenTrackingRepoIssues(trackingRepo)
+  );
 }
 
 async function loadConfiguredProject(
@@ -508,7 +791,20 @@ export async function listOrgGitHubProjects(
   }
   try {
     const client = new GitHubClient(tokenConfig, dependencies.fetcher);
-    const result = await client.listOrgProjects(cleanOrg);
+    const cache = resolveCache(dependencies);
+    const cacheScope = buildCacheScope(tokenConfig);
+    const nowMs = (dependencies.now?.() ?? new Date()).getTime();
+    const { value: result } = await loadWithCache(
+      cache,
+      `${cacheScope}:org-projects:${cleanOrg.toLowerCase()}`,
+      {
+        freshTtlMs: ORG_PROJECTS_FRESH_TTL_MS,
+        staleTtlMs: ORG_PROJECTS_STALE_TTL_MS,
+        nowMs,
+        forceRefresh: Boolean(dependencies.forceRefresh)
+      },
+      () => client.listOrgProjects(cleanOrg)
+    );
     return { ok: true, org: cleanOrg, projects: result.projects, repos: result.repos };
   } catch (error) {
     return { ok: false, error: toGitHubError(error, 'Could not load GitHub organization projects.') };
@@ -533,7 +829,17 @@ export async function getGitHubProjectSchema(
   }
   try {
     const client = new GitHubClient(tokenConfig, dependencies.fetcher);
-    const schema = await client.getProjectSchema(cleanId);
+    const cache = resolveCache(dependencies);
+    const cacheScope = buildCacheScope(tokenConfig);
+    const nowMs = (dependencies.now?.() ?? new Date()).getTime();
+    const schema = await fetchProjectSchemaCached(
+      client,
+      cache,
+      cacheScope,
+      cleanId,
+      nowMs,
+      Boolean(dependencies.forceRefresh)
+    );
     return {
       ok: true,
       projectId: cleanId,
@@ -571,15 +877,24 @@ export async function refreshGitHub(
   const projectItemsByKey = new Map<string, RawGitHubProjectItem>();
   if (githubConfig && requestedIssueKeys.size > 0) {
     try {
-      const [schema, items] = await Promise.all([
-        fetchProjectSchemaCached(client, cache, cacheScope, githubConfig.projectId, nowMs, true),
-        client.listProjectItems(githubConfig.projectId, githubConfig.fixVersionFieldId, {
-          filterForDetails: (entry) => requestedIssueKeys.has(formatGitHubIssueRef(entry.ref))
-        })
+      const [schema, metadataResult] = await Promise.all([
+        fetchProjectSchemaCached(client, cache, cacheScope, githubConfig.projectId, nowMs, false),
+        fetchProjectItemsMetadataCached(client, cache, cacheScope, githubConfig, nowMs, true)
       ]);
+      const matching = metadataResult.value.filter((entry) => requestedIssueKeys.has(formatGitHubIssueRef(entry.ref)));
+      const hydrated = await hydrateMatchingItemsCached(
+        client,
+        cache,
+        cacheScope,
+        githubConfig.projectId,
+        matching,
+        metadataResult.fetchedAtMs,
+        nowMs,
+        true
+      );
       const roles = resolveStatusRoles(githubConfig, schema.statusField?.options ?? []);
       doneStatusNames = roles.doneStatusNames;
-      items.forEach((entry) => projectItemsByKey.set(formatGitHubIssueRef(entry.ref), entry));
+      hydrated.items.forEach((entry) => projectItemsByKey.set(formatGitHubIssueRef(entry.ref), entry));
     } catch {
       // Fall back to individual issue queries below so partial results still succeed.
     }
@@ -606,6 +921,9 @@ export async function refreshGitHub(
     try {
       const raw = await client.getIssueByRef(ref, targetProjectId, fixVersionFieldId);
       fetchedByKey.set(key, { ok: true, raw });
+      if (githubConfig) {
+        patchCachedProjectItem(cache, cacheScope, githubConfig, raw, nowMs);
+      }
     } catch (error) {
       fetchedByKey.set(key, { ok: false, error: toGitHubError(error, `Could not load GitHub issue ${key}.`) });
     }
@@ -672,7 +990,15 @@ export async function createAndLinkGitHubIssue(
     .filter((handle): handle is string => Boolean(handle));
 
   try {
-    const schema = await client.getProjectSchema(githubConfig.projectId);
+    const nowMs = (dependencies.now?.() ?? new Date()).getTime();
+    const schema = await fetchProjectSchemaCached(
+      client,
+      prepared.cache,
+      prepared.cacheScope,
+      githubConfig.projectId,
+      nowMs,
+      false
+    );
     const created = await client.createIssue(repo, {
       title,
       ...(request.body?.trim() ? { body: request.body.trim() } : {}),
@@ -726,9 +1052,10 @@ export async function createAndLinkGitHubIssue(
       };
     }
 
-    const nowMs = (dependencies.now?.() ?? new Date()).getTime();
-    prepared.cache?.invalidatePrefix(`${prepared.cacheScope}:in-scope:${githubConfig.projectId}:`);
     const raw = await client.getIssueByRef(created.ref, githubConfig.projectId, githubConfig.fixVersionFieldId);
+    patchCachedProjectItem(prepared.cache, prepared.cacheScope, githubConfig, raw, nowMs, {
+      invalidateTrackingIssues: true
+    });
     const roles = resolveStatusRoles(githubConfig, schema.statusField?.options ?? []);
     const overlay = toOverlay(raw, githubConfig, roles.doneStatusNames, nowMs);
 
@@ -759,7 +1086,7 @@ export async function reconcileGitHub(
     const nowMs = (dependencies.now?.() ?? new Date()).getTime();
     const linkIndex = buildWbsLinkIndex(project);
     const activeFixLower = githubConfig.activeFixVersion.toLowerCase();
-    const [schema, projectItems, openTrackingIssues] = await Promise.all([
+    const [schema, metadataResult, openTrackingResult] = await Promise.all([
       fetchProjectSchemaCached(
         client,
         prepared.cache,
@@ -768,13 +1095,41 @@ export async function reconcileGitHub(
         nowMs,
         prepared.forceRefresh
       ),
-      client.listProjectItems(githubConfig.projectId, githubConfig.fixVersionFieldId, {
-        filterForDetails: (entry) =>
-          (entry.fixVersion ?? '').toLowerCase() === activeFixLower ||
-          linkIndex.itemIdsByIssueKey.has(formatGitHubIssueRef(entry.ref))
-      }),
-      client.listOpenTrackingRepoIssues(githubConfig.trackingRepo)
+      fetchProjectItemsMetadataCached(
+        client,
+        prepared.cache,
+        prepared.cacheScope,
+        githubConfig,
+        nowMs,
+        prepared.forceRefresh
+      ),
+      fetchOpenTrackingIssuesCached(
+        client,
+        prepared.cache,
+        prepared.cacheScope,
+        githubConfig.trackingRepo,
+        nowMs,
+        prepared.forceRefresh
+      )
     ]);
+    const openTrackingIssues = openTrackingResult.value;
+    const toHydrate = metadataResult.value.filter(
+      (entry) =>
+        (entry.fixVersion ?? '').toLowerCase() === activeFixLower ||
+        linkIndex.itemIdsByIssueKey.has(formatGitHubIssueRef(entry.ref))
+    );
+    const hydratedResult = await hydrateMatchingItemsCached(
+      client,
+      prepared.cache,
+      prepared.cacheScope,
+      githubConfig.projectId,
+      toHydrate,
+      metadataResult.fetchedAtMs,
+      nowMs,
+      prepared.forceRefresh
+    );
+    const hydratedByKey = new Map(hydratedResult.items.map((item) => [formatGitHubIssueRef(item.ref), item]));
+    const projectItems = metadataResult.value.map((meta) => hydratedByKey.get(formatGitHubIssueRef(meta.ref)) ?? meta);
     const roles = resolveStatusRoles(githubConfig, schema.statusField?.options ?? []);
     const fixField = schema.fields.find((field) => field.id === githubConfig.fixVersionFieldId);
     const fixVersionOptions = fixField?.options ?? [];
@@ -789,8 +1144,19 @@ export async function reconcileGitHub(
     const extraLinkedByKey = new Map<string, RawGitHubProjectItem>();
     await mapConcurrent(missingLinkedRefs, 4, async (ref) => {
       try {
-        const raw = await client.getIssueByRef(ref, githubConfig.projectId, githubConfig.fixVersionFieldId);
-        extraLinkedByKey.set(formatGitHubIssueRef(ref), raw);
+        const key = formatGitHubIssueRef(ref);
+        const { value: raw } = await loadWithCache(
+          prepared.cache,
+          issueEntityKey(prepared.cacheScope, githubConfig.projectId, key),
+          {
+            freshTtlMs: ISSUE_ENTITY_FRESH_TTL_MS,
+            staleTtlMs: ISSUE_ENTITY_STALE_TTL_MS,
+            nowMs,
+            forceRefresh: prepared.forceRefresh
+          },
+          () => client.getIssueByRef(ref, githubConfig.projectId, githubConfig.fixVersionFieldId)
+        );
+        extraLinkedByKey.set(key, raw);
       } catch {
         // Leave out if unreachable; refresh reports per-item error.
       }
@@ -873,12 +1239,27 @@ export async function updateGitHubItemFixVersion(
   }
 
   try {
-    const schema = await client.getProjectSchema(githubConfig.projectId);
-    const raw = await client.getIssueByRef(
-      { repo, number: request.number },
+    const nowMs = (dependencies.now?.() ?? new Date()).getTime();
+    const schema = await fetchProjectSchemaCached(
+      client,
+      prepared.cache,
+      prepared.cacheScope,
       githubConfig.projectId,
-      githubConfig.fixVersionFieldId
+      nowMs,
+      false
     );
+    const issueKey = formatGitHubIssueRef({ repo, number: request.number });
+    const cachedRaw = prepared.cache?.getEntry<RawGitHubProjectItem>(
+      issueEntityKey(prepared.cacheScope, githubConfig.projectId, issueKey),
+      nowMs
+    )?.value;
+    const raw =
+      cachedRaw ??
+      (await client.getIssueByRef(
+        { repo, number: request.number },
+        githubConfig.projectId,
+        githubConfig.fixVersionFieldId
+      ));
     const projectItemId =
       raw.projectItemId ?? (await client.addIssueToProject(githubConfig.projectId, raw.issueNodeId));
 
@@ -908,13 +1289,14 @@ export async function updateGitHubItemFixVersion(
       fieldValue
     );
 
-    const nowMs = (dependencies.now?.() ?? new Date()).getTime();
-    prepared.cache?.invalidatePrefix(`${prepared.cacheScope}:in-scope:${githubConfig.projectId}:`);
     const updated = await client.getIssueByRef(
       { repo, number: request.number },
       githubConfig.projectId,
       githubConfig.fixVersionFieldId
     );
+    patchCachedProjectItem(prepared.cache, prepared.cacheScope, githubConfig, updated, nowMs, {
+      invalidateTrackingIssues: true
+    });
     const roles = resolveStatusRoles(githubConfig, schema.statusField?.options ?? []);
     return { ok: true, issue: toOverlay(updated, githubConfig, roles.doneStatusNames, nowMs) };
   } catch (error) {
@@ -987,7 +1369,8 @@ export async function getExecutionSnapshot(
       doneStatusNames: roles.doneStatusNames,
       defaultDwellThresholdHours: githubConfig.defaultDwellThresholdHours ?? DEFAULT_DWELL_THRESHOLD_HOURS,
       items,
-      activeNativeTasks
+      activeNativeTasks,
+      fetchedAt: new Date(executionItems.fetchedAtMs).toISOString()
     };
   } catch (error) {
     return { ok: false, error: toGitHubError(error, 'Could not load Execution workspace from GitHub.') };
@@ -1011,7 +1394,15 @@ export async function updateGitHubItemStatus(
   }
 
   try {
-    const schema = await client.getProjectSchema(githubConfig.projectId);
+    const nowMs = (dependencies.now?.() ?? new Date()).getTime();
+    const schema = await fetchProjectSchemaCached(
+      client,
+      prepared.cache,
+      prepared.cacheScope,
+      githubConfig.projectId,
+      nowMs,
+      false
+    );
     if (!schema.statusField) {
       return {
         ok: false,
@@ -1022,15 +1413,22 @@ export async function updateGitHubItemStatus(
     if (!validOption) {
       return { ok: false, error: { code: 'invalid-request', message: 'Requested Status option does not exist.' } };
     }
-    const raw = await client.getIssueByRef(
-      { repo, number: request.number },
-      githubConfig.projectId,
-      githubConfig.fixVersionFieldId
-    );
-    const projectItemId =
-      request.projectItemId ??
-      raw.projectItemId ??
-      (await client.addIssueToProject(githubConfig.projectId, raw.issueNodeId));
+    let projectItemId = request.projectItemId;
+    if (!projectItemId) {
+      const issueKey = formatGitHubIssueRef({ repo, number: request.number });
+      const cachedRaw = prepared.cache?.getEntry<RawGitHubProjectItem>(
+        issueEntityKey(prepared.cacheScope, githubConfig.projectId, issueKey),
+        nowMs
+      )?.value;
+      const raw =
+        cachedRaw ??
+        (await client.getIssueByRef(
+          { repo, number: request.number },
+          githubConfig.projectId,
+          githubConfig.fixVersionFieldId
+        ));
+      projectItemId = raw.projectItemId ?? (await client.addIssueToProject(githubConfig.projectId, raw.issueNodeId));
+    }
 
     await client.updateProjectFieldValue(
       githubConfig.projectId,
@@ -1040,13 +1438,12 @@ export async function updateGitHubItemStatus(
       validOption.id
     );
 
-    const nowMs = (dependencies.now?.() ?? new Date()).getTime();
-    prepared.cache?.invalidatePrefix(`${prepared.cacheScope}:in-scope:${githubConfig.projectId}:`);
     const updated = await client.getIssueByRef(
       { repo, number: request.number },
       githubConfig.projectId,
       githubConfig.fixVersionFieldId
     );
+    patchCachedProjectItem(prepared.cache, prepared.cacheScope, githubConfig, updated, nowMs);
     const roles = resolveStatusRoles(githubConfig, schema.statusField.options);
     return { ok: true, issue: toOverlay(updated, githubConfig, roles.doneStatusNames, nowMs) };
   } catch (error) {
@@ -1080,11 +1477,11 @@ export async function updateGitHubItemAssignees(
   try {
     await client.updateIssueAssignees(repo, request.number, handles);
     const nowMs = (dependencies.now?.() ?? new Date()).getTime();
-    prepared.cache?.invalidatePrefix(`${prepared.cacheScope}:in-scope:${githubConfig.projectId}:`);
     const [schema, updated] = await Promise.all([
       fetchProjectSchemaCached(client, prepared.cache, prepared.cacheScope, githubConfig.projectId, nowMs, false),
       client.getIssueByRef({ repo, number: request.number }, githubConfig.projectId, githubConfig.fixVersionFieldId)
     ]);
+    patchCachedProjectItem(prepared.cache, prepared.cacheScope, githubConfig, updated, nowMs);
     const roles = resolveStatusRoles(githubConfig, schema.statusField?.options ?? []);
     return { ok: true, issue: toOverlay(updated, githubConfig, roles.doneStatusNames, nowMs) };
   } catch (error) {
@@ -1109,16 +1506,41 @@ export async function getGitHubIssueDetails(
 
   try {
     const nowMs = (dependencies.now?.() ?? new Date()).getTime();
-    const raw = await client.getIssueByRef(
-      { repo, number },
-      githubConfig?.projectId ?? '',
-      githubConfig?.fixVersionFieldId ?? ''
-    );
-    let doneStatusNames = githubConfig?.doneStatusNames ?? [];
-    if (githubConfig) {
-      const schema = await client.getProjectSchema(githubConfig.projectId);
-      doneStatusNames = resolveStatusRoles(githubConfig, schema.statusField?.options ?? []).doneStatusNames;
-    }
+    const issueKey = formatGitHubIssueRef({ repo, number });
+    const [rawResult, schema] = await Promise.all([
+      githubConfig
+        ? loadWithCache(
+            prepared.cache,
+            issueEntityKey(prepared.cacheScope, githubConfig.projectId, issueKey),
+            {
+              freshTtlMs: ISSUE_ENTITY_FRESH_TTL_MS,
+              staleTtlMs: ISSUE_ENTITY_STALE_TTL_MS,
+              nowMs,
+              forceRefresh: prepared.forceRefresh
+            },
+            () => client.getIssueByRef({ repo, number }, githubConfig.projectId, githubConfig.fixVersionFieldId)
+          )
+        : Promise.resolve({
+            value: await client.getIssueByRef({ repo, number }, '', ''),
+            fetchedAtMs: nowMs,
+            stale: false
+          }),
+      githubConfig
+        ? fetchProjectSchemaCached(
+            client,
+            prepared.cache,
+            prepared.cacheScope,
+            githubConfig.projectId,
+            nowMs,
+            prepared.forceRefresh
+          )
+        : Promise.resolve(undefined)
+    ]);
+    const doneStatusNames =
+      githubConfig && schema
+        ? resolveStatusRoles(githubConfig, schema.statusField?.options ?? []).doneStatusNames
+        : (githubConfig?.doneStatusNames ?? []);
+    const raw = rawResult.value;
     const overlay = toOverlay(raw, githubConfig, doneStatusNames, nowMs);
     return {
       ok: true,
@@ -1165,8 +1587,14 @@ export async function getPeopleSummary(
       .map((person) => person.githubHandle?.toLowerCase())
       .filter((handle): handle is string => Boolean(handle));
     const activeRepos = githubConfig.activeRepos?.length ? githubConfig.activeRepos : undefined;
+    const scopePart = activeRepos
+      ? `repos:${[...activeRepos].sort().join(',')}`
+      : `org:${githubConfig.org.toLowerCase()}`;
+    const handlesKey = [...mappedHandles].sort().join(',');
+    const sinceBucket = bucketTimestampMs(sinceDate.getTime());
+    const untilBucket = bucketTimestampMs(untilDate.getTime());
 
-    const [schema, inScopeProjectItems, openOrgPrs, prActivities] = await Promise.all([
+    const [schema, inScopeProjectItems, openOrgPrsResult, prActivitiesResult] = await Promise.all([
       fetchProjectSchemaCached(
         client,
         prepared.cache,
@@ -1192,16 +1620,45 @@ export async function getPeopleSummary(
         nowMs,
         prepared.forceRefresh
       ),
-      activeRepos
-        ? client.listRepoPrActivity(activeRepos, mappedHandles, since, until)
-        : client.listOrgPrActivity(githubConfig.org, mappedHandles, since, until)
+      loadWithCache(
+        prepared.cache,
+        `${prepared.cacheScope}:pr-activity:${scopePart}:${handlesKey}:${sinceBucket}:${untilBucket}`,
+        {
+          freshTtlMs: PRS_ACTIVITY_FRESH_TTL_MS,
+          staleTtlMs: PRS_ACTIVITY_STALE_TTL_MS,
+          nowMs,
+          forceRefresh: prepared.forceRefresh
+        },
+        () =>
+          activeRepos
+            ? client.listRepoPrActivity(activeRepos, mappedHandles, since, until)
+            : client.listOrgPrActivity(githubConfig.org, mappedHandles, since, until)
+      )
     ]);
+    const openOrgPrs = openOrgPrsResult.value;
+    const prActivities = prActivitiesResult.value;
+    let oldestFetchedAtMs = Math.min(
+      inScopeProjectItems.fetchedAtMs,
+      openOrgPrsResult.fetchedAtMs,
+      prActivitiesResult.fetchedAtMs
+    );
 
     const pushEventsByHandle = new Map<string, GitHubActivityEvent[]>();
     if (activeRepos) {
       try {
-        const repoCommits = await client.listRepoCommitActivity(activeRepos, mappedHandles, since, until);
-        for (const push of repoCommits) {
+        const repoCommitsResult = await loadWithCache(
+          prepared.cache,
+          `${prepared.cacheScope}:commit-activity:${scopePart}:${handlesKey}:${sinceBucket}:${untilBucket}`,
+          {
+            freshTtlMs: PRS_ACTIVITY_FRESH_TTL_MS,
+            staleTtlMs: PRS_ACTIVITY_STALE_TTL_MS,
+            nowMs,
+            forceRefresh: prepared.forceRefresh
+          },
+          () => client.listRepoCommitActivity(activeRepos, mappedHandles, since, until)
+        );
+        oldestFetchedAtMs = Math.min(oldestFetchedAtMs, repoCommitsResult.fetchedAtMs);
+        for (const push of repoCommitsResult.value) {
           const list = pushEventsByHandle.get(push.actor) ?? [];
           list.push({
             kind: 'commit-group',
@@ -1222,10 +1679,21 @@ export async function getPeopleSummary(
     } else {
       await mapConcurrent(mappedHandles, 4, async (handle) => {
         try {
-          const pushes = await client.listUserOrgPushEvents(handle, githubConfig.org, since, until);
+          const pushesResult = await loadWithCache(
+            prepared.cache,
+            `${prepared.cacheScope}:push-events:${githubConfig.org.toLowerCase()}:${handle}:${sinceBucket}:${untilBucket}`,
+            {
+              freshTtlMs: PRS_ACTIVITY_FRESH_TTL_MS,
+              staleTtlMs: PRS_ACTIVITY_STALE_TTL_MS,
+              nowMs,
+              forceRefresh: prepared.forceRefresh
+            },
+            () => client.listUserOrgPushEvents(handle, githubConfig.org, since, until)
+          );
+          oldestFetchedAtMs = Math.min(oldestFetchedAtMs, pushesResult.fetchedAtMs);
           pushEventsByHandle.set(
             handle,
-            pushes.map((push) => ({
+            pushesResult.value.map((push) => ({
               kind: 'commit-group',
               id: push.id,
               actor: push.actor,
@@ -1373,7 +1841,8 @@ export async function getPeopleSummary(
       until,
       people: peopleSummaries,
       unassigned,
-      teamActivity
+      teamActivity,
+      fetchedAt: new Date(oldestFetchedAtMs).toISOString()
     };
   } catch (error) {
     return { ok: false, error: toGitHubError(error, 'Could not load People & Activity summary from GitHub.') };
