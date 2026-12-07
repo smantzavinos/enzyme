@@ -270,7 +270,7 @@
     </button>
 
     <div class="flex shrink-0 items-center gap-1">
-      <label class="flex items-center">
+      <label class="relative flex items-center">
         <span class="sr-only">Stage for {issue.key}</span>
         <select
           aria-label={`Stage for ${issue.key}`}

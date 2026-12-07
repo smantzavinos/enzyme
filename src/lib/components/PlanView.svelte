@@ -1038,7 +1038,7 @@
 
 <svelte:window onclick={() => (keyPrefix = undefined)} onkeydown={viewKeydown} />
 
-<div class="flex h-dvh flex-col overflow-hidden">
+<div class="relative flex h-dvh flex-col overflow-hidden">
   {#if readOnly}
     <ReadOnlyHeader
       projectTitle={project?.title ?? 'Project unavailable'}

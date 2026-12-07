@@ -228,6 +228,16 @@ test('GitHub Planning & Execution end-to-end across UC-1 through UC-6', async ({
   await expect(page.getByText('Legacy audit export cleanup')).toBeVisible();
   await expect(page.locator('li[data-issue-key="acme/platform#12"]').getByText('v2.5')).toBeVisible();
 
+  // Verify the page itself never grows ghost outer scrollbars (only the board & columns scroll)
+  const pageOverflow = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+    scrollHeight: document.documentElement.scrollHeight,
+    clientHeight: document.documentElement.clientHeight
+  }));
+  expect(pageOverflow.scrollWidth).toBe(pageOverflow.clientWidth);
+  expect(pageOverflow.scrollHeight).toBe(pageOverflow.clientHeight);
+
   await page.getByText('Fix Version: All').click();
   await page.getByRole('button', { name: 'Default (v2.4)' }).click();
   await expect(page.getByText('Legacy audit export cleanup')).toHaveCount(0);

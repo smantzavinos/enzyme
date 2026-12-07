@@ -147,7 +147,7 @@
 </script>
 
 <div
-  class="flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto pb-2"
+  class="relative flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto pb-2"
   role="region"
   aria-label="Queue and delivery Kanban board"
 >
@@ -238,7 +238,7 @@
         </header>
 
         <!-- Column Cards -->
-        <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-2.5">
+        <div class="relative flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-2.5">
           {#if isDropTarget}
             <div
               class="rounded-lg border border-dashed border-primary bg-primary-soft/30 px-3 py-2 text-center text-[11px] font-medium text-accent-foreground"

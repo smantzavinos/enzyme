@@ -858,7 +858,7 @@
                         </div>
 
                         <div class="flex flex-wrap items-center gap-2">
-                          <label class="flex items-center gap-1 text-xs">
+                          <label class="relative flex items-center gap-1 text-xs">
                             <span class="sr-only">Stage for {issue.key}</span>
                             <select
                               aria-label={`Stage for ${issue.key}`}
