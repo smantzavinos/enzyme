@@ -98,8 +98,34 @@ export type GitHubProjectSchemaResponse =
 export type GitHubPrState = 'draft' | 'open' | 'merged' | 'closed';
 export type GitHubPrCheckState = 'passing' | 'failing' | 'pending' | 'none';
 export type GitHubPrReviewState = 'approved' | 'changes-requested' | 'review-required' | 'none';
+export type GitHubPrMergeableState = 'mergeable' | 'conflicting' | 'unknown';
+export type GitHubPrMergeStatus =
+  | 'clean'
+  | 'blocked'
+  | 'behind'
+  | 'dirty'
+  | 'unstable'
+  | 'draft'
+  | 'has-hooks'
+  | 'unknown';
+export type GitHubPrReviewerDecision = 'approved' | 'changes-requested' | 'commented' | 'dismissed';
+
+export interface GitHubPrReviewEntry {
+  author: string;
+  state: GitHubPrReviewerDecision;
+  submittedAt?: string;
+}
+
+export interface GitHubPrCheckSummary {
+  total: number;
+  passing: number;
+  failing: number;
+  pending: number;
+  failingNames?: string[];
+}
 
 export interface GitHubLinkedPullRequest {
+  nodeId?: string;
   repo: string;
   number: number;
   title: string;
@@ -109,6 +135,17 @@ export interface GitHubLinkedPullRequest {
   checkState: GitHubPrCheckState;
   reviewState: GitHubPrReviewState;
   requestedReviewers: string[];
+  requestedTeams?: string[];
+  reviews?: GitHubPrReviewEntry[];
+  checkSummary?: GitHubPrCheckSummary;
+  mergeable?: GitHubPrMergeableState;
+  mergeStateStatus?: GitHubPrMergeStatus;
+  unresolvedThreadCount?: number;
+  autoMergeEnabled?: boolean;
+  baseRefName?: string;
+  additions?: number;
+  deletions?: number;
+  mergedAt?: string;
   updatedAt: string;
 }
 
@@ -502,6 +539,66 @@ function parseRef(value: unknown): GitHubIssueReference | undefined {
   return { repo: obj.repo, number: obj.number };
 }
 
+function parsePrReviewEntry(value: unknown): GitHubPrReviewEntry | undefined {
+  const obj = record(value);
+  if (
+    !obj ||
+    typeof obj.author !== 'string' ||
+    (obj.state !== 'approved' &&
+      obj.state !== 'changes-requested' &&
+      obj.state !== 'commented' &&
+      obj.state !== 'dismissed')
+  ) {
+    return undefined;
+  }
+  return {
+    author: obj.author,
+    state: obj.state,
+    ...(typeof obj.submittedAt === 'string' ? { submittedAt: obj.submittedAt } : {})
+  };
+}
+
+function parsePrCheckSummary(value: unknown): GitHubPrCheckSummary | undefined {
+  const obj = record(value);
+  if (
+    !obj ||
+    typeof obj.total !== 'number' ||
+    typeof obj.passing !== 'number' ||
+    typeof obj.failing !== 'number' ||
+    typeof obj.pending !== 'number'
+  ) {
+    return undefined;
+  }
+  const failingNames =
+    Array.isArray(obj.failingNames) && obj.failingNames.every((entry) => typeof entry === 'string')
+      ? obj.failingNames
+      : undefined;
+  return {
+    total: obj.total,
+    passing: obj.passing,
+    failing: obj.failing,
+    pending: obj.pending,
+    ...(failingNames && failingNames.length > 0 ? { failingNames } : {})
+  };
+}
+
+function parsePrMergeableState(value: unknown): GitHubPrMergeableState | undefined {
+  return value === 'mergeable' || value === 'conflicting' || value === 'unknown' ? value : undefined;
+}
+
+function parsePrMergeStatus(value: unknown): GitHubPrMergeStatus | undefined {
+  return value === 'clean' ||
+    value === 'blocked' ||
+    value === 'behind' ||
+    value === 'dirty' ||
+    value === 'unstable' ||
+    value === 'draft' ||
+    value === 'has-hooks' ||
+    value === 'unknown'
+    ? value
+    : undefined;
+}
+
 function parsePr(value: unknown): GitHubLinkedPullRequest | undefined {
   const obj = record(value);
   if (
@@ -525,7 +622,25 @@ function parsePr(value: unknown): GitHubLinkedPullRequest | undefined {
     typeof obj.updatedAt !== 'string'
   )
     return undefined;
+
+  let reviews: GitHubPrReviewEntry[] | undefined;
+  if (Array.isArray(obj.reviews)) {
+    reviews = [];
+    for (const entry of obj.reviews) {
+      const parsed = parsePrReviewEntry(entry);
+      if (parsed) reviews.push(parsed);
+    }
+  }
+  const requestedTeams =
+    Array.isArray(obj.requestedTeams) && obj.requestedTeams.every((entry) => typeof entry === 'string')
+      ? obj.requestedTeams
+      : undefined;
+  const checkSummary = parsePrCheckSummary(obj.checkSummary);
+  const mergeable = parsePrMergeableState(obj.mergeable);
+  const mergeStateStatus = parsePrMergeStatus(obj.mergeStateStatus);
+
   return {
+    ...(typeof obj.nodeId === 'string' && obj.nodeId ? { nodeId: obj.nodeId } : {}),
     repo: obj.repo,
     number: obj.number,
     title: obj.title,
@@ -535,6 +650,19 @@ function parsePr(value: unknown): GitHubLinkedPullRequest | undefined {
     checkState: obj.checkState,
     reviewState: obj.reviewState,
     requestedReviewers: obj.requestedReviewers,
+    ...(requestedTeams && requestedTeams.length > 0 ? { requestedTeams } : {}),
+    ...(reviews && reviews.length > 0 ? { reviews } : {}),
+    ...(checkSummary ? { checkSummary } : {}),
+    ...(mergeable ? { mergeable } : {}),
+    ...(mergeStateStatus ? { mergeStateStatus } : {}),
+    ...(typeof obj.unresolvedThreadCount === 'number' && obj.unresolvedThreadCount >= 0
+      ? { unresolvedThreadCount: obj.unresolvedThreadCount }
+      : {}),
+    ...(obj.autoMergeEnabled === true ? { autoMergeEnabled: true } : {}),
+    ...(typeof obj.baseRefName === 'string' && obj.baseRefName ? { baseRefName: obj.baseRefName } : {}),
+    ...(typeof obj.additions === 'number' && obj.additions >= 0 ? { additions: obj.additions } : {}),
+    ...(typeof obj.deletions === 'number' && obj.deletions >= 0 ? { deletions: obj.deletions } : {}),
+    ...(typeof obj.mergedAt === 'string' && obj.mergedAt ? { mergedAt: obj.mergedAt } : {}),
     updatedAt: obj.updatedAt
   };
 }
