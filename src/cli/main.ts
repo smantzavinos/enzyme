@@ -28,7 +28,7 @@ import {
 } from '$lib/server/workspace-config';
 import type { WbsProject } from '$lib/wbs';
 
-const CLI_VERSION = '0.1.0';
+const CLI_VERSION = '0.2.0';
 
 const HELP_TEXT = `Enzyme — local-first WBS planning & GitHub execution
 
