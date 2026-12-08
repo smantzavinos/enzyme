@@ -1,13 +1,12 @@
 <script lang="ts">
   /* eslint-disable svelte/no-navigation-without-resolve -- GitHub URLs are validated external links, not app routes. */
-  import { AlertTriangle, Clock, ExternalLink, GitPullRequest, History, Loader2, RefreshCw, X } from '@lucide/svelte';
+  import { AlertTriangle, Clock, ExternalLink, History, Loader2, RefreshCw, X } from '@lucide/svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Chip from '$lib/components/ui/Chip.svelte';
   import {
     formatDwellDuration,
     type GitHubIssueDetailsResponse,
     type GitHubIssueOverlay,
-    type GitHubLinkedPullRequest,
     type GitHubStageTransition
   } from '$lib/github';
   import type { PlanApplication } from '$lib/plan-view';
@@ -26,7 +25,6 @@
   let errorMessage = $state('');
   let detailedIssue = $state<GitHubIssueOverlay | undefined>();
   let transitions = $state<GitHubStageTransition[]>([]);
-  let pullRequests = $state<GitHubLinkedPullRequest[]>([]);
 
   async function loadDetails(repo: string, number: number) {
     status = 'loading';
@@ -40,11 +38,10 @@
       }
       detailedIssue = response.issue;
       transitions = response.transitions;
-      pullRequests = response.pullRequests;
       status = 'ready';
     } catch (err) {
       status = 'error';
-      errorMessage = err instanceof Error ? err.message : 'Could not load issue details.';
+      errorMessage = err instanceof Error ? err.message : 'Could not load stage history.';
     }
   }
 
@@ -57,14 +54,6 @@
     return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleString();
   }
 
-  function prBadgeTone(pr: GitHubLinkedPullRequest): 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
-    if (pr.state === 'merged') return 'success';
-    if (pr.checkState === 'failing' || pr.reviewState === 'changes-requested') return 'danger';
-    if (pr.state === 'draft') return 'neutral';
-    if (pr.reviewState === 'approved' && pr.checkState === 'passing') return 'success';
-    return 'info';
-  }
-
   const activeIssue = $derived(detailedIssue ?? issue);
 </script>
 
@@ -72,7 +61,7 @@
   class="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]"
   role="dialog"
   aria-modal="true"
-  aria-label={`Issue details for ${issue.key}`}
+  aria-label={`Stage history for ${issue.key}`}
   tabindex="-1"
   onkeydown={(event) => {
     if (event.key === 'Escape') onClose();
@@ -112,13 +101,13 @@
         <Button
           size="icon"
           variant="ghost"
-          aria-label="Refresh issue details"
+          aria-label="Refresh stage history"
           onclick={() => void loadDetails(issue.ref.repo, issue.ref.number)}
           disabled={status === 'loading'}
         >
           <RefreshCw class="size-4" aria-hidden="true" />
         </Button>
-        <Button size="icon" variant="ghost" aria-label="Close issue details" onclick={onClose}>
+        <Button size="icon" variant="ghost" aria-label="Close stage history" onclick={onClose}>
           <X class="size-4" aria-hidden="true" />
         </Button>
       </div>
@@ -128,14 +117,14 @@
       {#if status === 'loading'}
         <div class="flex items-center gap-2 text-xs text-muted-foreground">
           <Loader2 class="size-4 animate-spin" aria-hidden="true" />
-          Loading stage history and cross-repository pull requests…
+          Loading stage transition history…
         </div>
       {:else if status === 'error'}
         <div
           role="alert"
           class="rounded-lg border border-destructive/40 bg-destructive-soft p-3 text-xs text-destructive"
         >
-          <p class="font-medium">Could not load GitHub details</p>
+          <p class="font-medium">Could not load stage history</p>
           <p class="mt-1">{errorMessage}</p>
           <Button
             size="sm"
@@ -160,58 +149,6 @@
             </span>
           </div>
         {/if}
-
-        <section>
-          <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            <GitPullRequest class="size-3.5" aria-hidden="true" />
-            Cross-Repository Pull Requests ({pullRequests.length})
-          </h3>
-          {#if pullRequests.length === 0}
-            <p class="mt-2 text-xs text-muted-foreground">No linked pull requests found for this issue.</p>
-          {:else}
-            <ul class="mt-2 space-y-2">
-              {#each pullRequests as pr (`${pr.repo}#${pr.number}`)}
-                <li class="rounded-lg border border-border bg-surface-muted/40 p-3 text-xs">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <a
-                      href={pr.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="inline-flex items-center gap-1 font-mono font-medium text-primary hover:underline"
-                    >
-                      {pr.repo}#{pr.number}
-                      <ExternalLink class="size-3" aria-hidden="true" />
-                    </a>
-                    <div class="flex flex-wrap items-center gap-1">
-                      <Chip tone={prBadgeTone(pr)}>{pr.state}</Chip>
-                      {#if pr.reviewState !== 'none'}
-                        <Chip tone={pr.reviewState === 'approved' ? 'success' : 'warning'}>{pr.reviewState}</Chip>
-                      {/if}
-                      {#if pr.checkState !== 'none'}
-                        <Chip
-                          tone={pr.checkState === 'passing'
-                            ? 'success'
-                            : pr.checkState === 'failing'
-                              ? 'danger'
-                              : 'neutral'}
-                        >
-                          CI: {pr.checkState}
-                        </Chip>
-                      {/if}
-                    </div>
-                  </div>
-                  <p class="mt-1 font-medium text-foreground">{pr.title}</p>
-                  <p class="mt-1 text-[11px] text-muted-foreground">
-                    Author: @{pr.author}
-                    {#if pr.requestedReviewers.length}
-                      · Reviewers: {pr.requestedReviewers.map((r) => `@${r}`).join(', ')}
-                    {/if}
-                  </p>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </section>
 
         <section>
           <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">

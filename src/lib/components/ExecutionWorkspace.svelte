@@ -8,7 +8,6 @@
     ExternalLink,
     GitBranch,
     GitCompareArrows,
-    GitPullRequest,
     History,
     Layers,
     List,
@@ -23,6 +22,7 @@
   import ExecutionFixVersionFilter from '$lib/components/ExecutionFixVersionFilter.svelte';
   import ExecutionIssueInspector from '$lib/components/ExecutionIssueInspector.svelte';
   import ExecutionKanbanBoard from '$lib/components/ExecutionKanbanBoard.svelte';
+  import ExecutionPrPopover from '$lib/components/ExecutionPrPopover.svelte';
   import PeopleActivityPanel from '$lib/components/PeopleActivityPanel.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Chip from '$lib/components/ui/Chip.svelte';
@@ -47,7 +47,6 @@
     formatDwellDuration,
     normalizeFixVersionSelection,
     normalizeGitHubHandle,
-    summarizePullRequests,
     type GitHubExecutionItem,
     type GitHubExecutionResponse,
     type GitHubIssueOverlay
@@ -912,10 +911,11 @@
                           </div>
 
                           <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                            <span class="inline-flex items-center gap-1">
-                              <GitPullRequest class="size-3.5" aria-hidden="true" />
-                              {summarizePullRequests(issue.pullRequests)}
-                            </span>
+                            <ExecutionPrPopover
+                              issueKey={issue.key}
+                              pullRequests={issue.pullRequests}
+                              {peopleByHandle}
+                            />
 
                             {#if entry.linkedWbsItems.length > 0}
                               {#each entry.linkedWbsItems as wbs (wbs.itemId)}
@@ -968,10 +968,10 @@
                             size="sm"
                             variant="ghost"
                             onclick={() => (inspectedIssue = issue)}
-                            aria-label={`Inspect history and PRs for ${issue.key}`}
+                            aria-label={`Inspect stage history for ${issue.key}`}
                           >
                             <History class="size-3.5" aria-hidden="true" />
-                            Details
+                            History
                           </Button>
                         </div>
                       </div>

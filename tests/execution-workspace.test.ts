@@ -92,6 +92,7 @@ function executionFixture(): Extract<GitHubExecutionResponse, { ok: true }> {
           stalled: true,
           pullRequests: [
             {
+              nodeId: 'PR_ui_88',
               repo: 'acme/ui-web',
               number: 88,
               title: 'Wire SSO sign-in flow',
@@ -99,9 +100,37 @@ function executionFixture(): Extract<GitHubExecutionResponse, { ok: true }> {
               author: 'ada',
               state: 'open',
               checkState: 'failing',
+              checkSummary: {
+                total: 3,
+                passing: 2,
+                failing: 1,
+                pending: 0,
+                failingNames: ['unit-tests']
+              },
               reviewState: 'review-required',
               requestedReviewers: ['grace'],
+              mergeable: 'mergeable',
+              mergeStateStatus: 'unstable',
+              unresolvedThreadCount: 2,
+              baseRefName: 'main',
+              additions: 88,
+              deletions: 19,
               updatedAt: '2026-08-10T10:00:00Z'
+            },
+            {
+              nodeId: 'PR_auth_41',
+              repo: 'acme/auth-svc',
+              number: 41,
+              title: 'Add OIDC token validation middleware',
+              url: 'https://github.com/acme/auth-svc/pull/41',
+              author: 'ada',
+              state: 'merged',
+              checkState: 'passing',
+              reviewState: 'approved',
+              requestedReviewers: [],
+              reviews: [{ author: 'grace', state: 'approved', submittedAt: '2026-08-10T06:00:00Z' }],
+              mergedAt: '2026-08-10T07:00:00Z',
+              updatedAt: '2026-08-10T07:00:00Z'
             }
           ]
         },
@@ -324,12 +353,27 @@ describe('Slice 2 Execution Workspace UI (UC-4 to UC-6)', () => {
       expect(screen.getByLabelText<HTMLSelectElement>('Stage for acme/platform#10').value).toBe('opt_in_progress')
     );
 
-    // Inspect issue transition history + cross-repo PRs (UC-5)
-    await fireEvent.click(screen.getByRole('button', { name: /Inspect history and PRs/i }));
+    // Inspect PR merge-readiness via click-to-pin popover directly on the PR chip
+    const prChip = screen.getByRole('button', { name: /Pull requests for acme\/platform#10/i });
+    await fireEvent.click(prChip);
+    const prDialog = screen.getByRole('dialog', { name: 'Pull request readiness for acme/platform#10' });
+    expect(within(prDialog).getByText('ui-web#88')).toBeTruthy();
+    expect(within(prDialog).getByText('CI failing')).toBeTruthy();
+    expect(within(prDialog).getByText('Failing: unit-tests')).toBeTruthy();
+    expect(within(prDialog).getByTitle(/Grace Hopper \(@grace\) — Review requested/)).toBeTruthy();
+    expect(within(prDialog).getByTitle('2 unresolved review threads')).toBeTruthy();
+    expect(within(prDialog).getByText('+88 −19')).toBeTruthy();
+    // Merged PR renders as a compact 1-line row
+    expect(within(prDialog).getByText('auth-svc#41')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close pull requests for acme/platform#10' }));
+    expect(screen.queryByRole('dialog', { name: 'Pull request readiness for acme/platform#10' })).toBeNull();
+
+    // Inspect issue stage transition history (separated from PR view)
+    await fireEvent.click(screen.getByRole('button', { name: /Inspect stage history for acme\/platform#10/i }));
     await waitFor(() => expect(screen.getByText(/Stage Transition History/i)).toBeTruthy());
     expect(screen.getByText(/Ready → In Progress/)).toBeTruthy();
-    expect(screen.getByText(/acme\/ui-web#88/)).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: 'Close issue details' }));
+    expect(screen.queryByText(/Cross-Repository Pull Requests/i)).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close stage history' }));
 
     // Toggle active native Enzyme tasks (FR-4.5)
     await fireEvent.click(screen.getByLabelText('Include active native tasks'));
@@ -456,10 +500,10 @@ describe('Slice 2 Execution Workspace UI (UC-4 to UC-6)', () => {
     ).toBeTruthy();
     expect(readyCol).toBeTruthy();
 
-    // Clicking the card title opens the ExecutionIssueInspector
+    // Clicking the card title opens the ExecutionIssueInspector (Stage History)
     await fireEvent.click(screen.getByRole('button', { name: 'Unified SSO authentication' }));
     await waitFor(() => expect(screen.getByText(/Stage Transition History/i)).toBeTruthy());
-    await fireEvent.click(screen.getByRole('button', { name: 'Close issue details' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Close stage history' }));
 
     // Filtering by stage narrows the board columns and reveals Clear filters
     await fireEvent.change(screen.getByLabelText('Filter by stage'), { target: { value: 'Ready' } });

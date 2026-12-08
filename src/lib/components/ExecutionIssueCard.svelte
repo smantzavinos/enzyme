@@ -1,21 +1,12 @@
 <script lang="ts">
   /* eslint-disable svelte/no-navigation-without-resolve -- GitHub URLs are validated external links, not app routes. */
-  import { Clock, ExternalLink, GitPullRequest, GripVertical, History, Loader2, Tag, UserPlus } from '@lucide/svelte';
+  import { Clock, ExternalLink, GripVertical, History, Loader2, Tag, UserPlus } from '@lucide/svelte';
+  import ExecutionPrPopover from '$lib/components/ExecutionPrPopover.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Chip from '$lib/components/ui/Chip.svelte';
   import { inputClass } from '$lib/components/ui/styles';
-  import {
-    assigneeInitials,
-    collectLinkedLabels,
-    pullRequestSummaryTone,
-    type ExecutionBadgeTone
-  } from '$lib/execution-board';
-  import {
-    formatDwellDuration,
-    summarizePullRequests,
-    type GitHubExecutionItem,
-    type GitHubSingleSelectOption
-  } from '$lib/github';
+  import { assigneeInitials, collectLinkedLabels } from '$lib/execution-board';
+  import { formatDwellDuration, type GitHubExecutionItem, type GitHubSingleSelectOption } from '$lib/github';
   import { cn } from '$lib/utils';
   import type { Person } from '$lib/wbs';
 
@@ -73,18 +64,7 @@
 
   const issue = $derived(entry.issue);
   const canDrag = $derived(statusOptions.length > 0 && !isSaving && !isEditingAssignees);
-  const prTone = $derived(pullRequestSummaryTone(issue.pullRequests));
-  const prSummary = $derived(summarizePullRequests(issue.pullRequests));
   const linkedLabels = $derived(collectLinkedLabels(entry));
-
-  const prBadgeClasses: Record<ExecutionBadgeTone, string> = {
-    neutral: 'bg-surface-muted/70 text-muted-foreground',
-    primary: 'bg-primary-soft text-accent-foreground',
-    success: 'bg-success-soft text-success',
-    warning: 'bg-warning-soft text-warning',
-    danger: 'bg-destructive-soft text-destructive',
-    info: 'bg-info-soft text-info'
-  };
 
   const assigneeTooltip = $derived(
     issue.assignees
@@ -171,15 +151,7 @@
   <!-- Delivery & WBS Context -->
   <div class="mt-2.5 flex flex-col gap-1.5">
     <div class="flex flex-wrap items-center gap-1.5">
-      <span
-        class={cn(
-          'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium',
-          prBadgeClasses[prTone]
-        )}
-      >
-        <GitPullRequest class="size-3 shrink-0" aria-hidden="true" />
-        <span>{prSummary}</span>
-      </span>
+      <ExecutionPrPopover issueKey={issue.key} pullRequests={issue.pullRequests} {peopleByHandle} />
 
       {#if showFixVersionBadge}
         {#if issue.fixVersion}
@@ -293,8 +265,8 @@
         variant="ghost"
         class="size-7"
         onclick={onInspect}
-        aria-label={`Inspect history and PRs for ${issue.key}`}
-        title="Inspect history & PRs"
+        aria-label={`Inspect stage history for ${issue.key}`}
+        title="Stage history"
       >
         <History class="size-3.5" aria-hidden="true" />
       </Button>

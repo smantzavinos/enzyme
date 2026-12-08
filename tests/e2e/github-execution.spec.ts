@@ -270,13 +270,34 @@ test('GitHub Planning & Execution end-to-end across UC-1 through UC-6', async ({
   await expect(inReviewColumn.locator('li[data-issue-key="acme/platform#11"]')).toBeVisible();
   await expect(page.getByLabel('Stage for acme/platform#11')).toHaveValue('opt_in_review');
 
-  // Inspect Stage Transition History & Cross-Repo PRs on #10 (UC-5)
-  await page.getByRole('button', { name: 'Inspect history and PRs for acme/platform#10' }).click();
-  await expect(page.getByText(/Cross-Repository Pull Requests/i)).toBeVisible();
-  await expect(page.getByText('acme/auth-svc#41')).toBeVisible();
-  await expect(page.getByText('acme/ui-web#88')).toBeVisible();
+  // Inspect PR merge-readiness directly from the card PR chip popover (UC-5)
+  await page.getByRole('button', { name: /Pull requests for acme\/platform#10/i }).click();
+  const prPopover = page.getByRole('dialog', { name: 'Pull request readiness for acme/platform#10' });
+  await expect(prPopover).toBeVisible();
+  await expect(prPopover.getByText('ui-web#88')).toBeVisible();
+  await expect(prPopover.getByText('Failing: unit-tests')).toBeVisible();
+  await expect(prPopover.getByText('GH')).toBeVisible();
+  await expect(prPopover.getByText('auth-svc#41')).toBeVisible();
+
+  // Verify opening the PR popover never introduces ghost outer scrollbars
+  const popoverOverflow = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+    scrollHeight: document.documentElement.scrollHeight,
+    clientHeight: document.documentElement.clientHeight
+  }));
+  expect(popoverOverflow.scrollWidth).toBe(popoverOverflow.clientWidth);
+  expect(popoverOverflow.scrollHeight).toBe(popoverOverflow.clientHeight);
+
+  await page.getByRole('button', { name: 'Close pull requests for acme/platform#10' }).click();
+  await expect(prPopover).toHaveCount(0);
+
+  // Inspect Stage Transition History on #10 (separated from PR popover)
+  await page.getByRole('button', { name: 'Inspect stage history for acme/platform#10' }).click();
+  await expect(page.getByText(/Stage Transition History/i)).toBeVisible();
   await expect(page.getByText(/Ready → In Progress/)).toBeVisible();
-  await page.getByRole('button', { name: 'Close issue details' }).click();
+  await expect(page.getByText(/Cross-Repository Pull Requests/i)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close stage history' }).click();
 
   // Toggle Active Native Tasks (FR-4.5) and verify Jump to Plan
   await page.getByLabel('Include active native tasks').check();
