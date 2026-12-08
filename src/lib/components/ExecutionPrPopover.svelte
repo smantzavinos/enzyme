@@ -9,7 +9,6 @@
     Loader2,
     MessageSquare,
     Users,
-    X,
     XCircle,
     Zap
   } from '@lucide/svelte';
@@ -26,11 +25,13 @@
   let {
     issueKey,
     pullRequests,
-    peopleByHandle
+    peopleByHandle,
+    onOpenSidebar
   }: {
     issueKey: string;
     pullRequests: readonly GitHubLinkedPullRequest[];
     peopleByHandle: ReadonlyMap<string, Person>;
+    onOpenSidebar?: () => void;
   } = $props();
 
   const summary = $derived(buildIssuePrReadiness(pullRequests, peopleByHandle));
@@ -38,11 +39,10 @@
   let triggerEl = $state<HTMLButtonElement | undefined>();
   let popoverEl = $state<HTMLDivElement | undefined>();
   let hoverOpen = $state(false);
-  let pinned = $state(false);
   let posTop = $state(0);
   let posLeft = $state(0);
 
-  const isOpen = $derived(summary.total > 0 && (pinned || hoverOpen));
+  const isOpen = $derived(summary.total > 0 && hoverOpen);
 
   let openTimer: ReturnType<typeof setTimeout> | undefined;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -81,7 +81,7 @@
 
   function handleTriggerMouseEnter() {
     clearTimers();
-    if (isOpen) return;
+    if (hoverOpen) return;
     openTimer = setTimeout(() => {
       openTimer = undefined;
       hoverOpen = true;
@@ -90,7 +90,6 @@
 
   function handleTriggerMouseLeave() {
     clearTimers();
-    if (pinned) return;
     closeTimer = setTimeout(() => {
       closeTimer = undefined;
       hoverOpen = false;
@@ -105,7 +104,6 @@
   }
 
   function handlePopoverMouseLeave() {
-    if (pinned) return;
     clearTimers();
     closeTimer = setTimeout(() => {
       closeTimer = undefined;
@@ -116,22 +114,8 @@
   function handleTriggerClick(event: MouseEvent) {
     event.stopPropagation();
     clearTimers();
-    if (pinned) {
-      pinned = false;
-      hoverOpen = false;
-    } else {
-      pinned = true;
-      hoverOpen = true;
-    }
-  }
-
-  function closePopover(restoreFocus = false) {
-    clearTimers();
-    pinned = false;
     hoverOpen = false;
-    if (restoreFocus) {
-      triggerEl?.focus();
-    }
+    onOpenSidebar?.();
   }
 
   $effect(() => {
@@ -141,35 +125,28 @@
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        event.stopPropagation();
-        closePopover(true);
+        clearTimers();
+        hoverOpen = false;
       }
-    };
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (triggerEl?.contains(target) || popoverEl?.contains(target)) return;
-      closePopover(false);
     };
     const onViewportChange = () => {
       if (!triggerEl) return;
       const rect = triggerEl.getBoundingClientRect();
-      if (!pinned && (rect.bottom < 0 || rect.top > (window.innerHeight || 768))) {
-        closePopover(false);
+      if (rect.bottom < 0 || rect.top > (window.innerHeight || 768)) {
+        clearTimers();
+        hoverOpen = false;
         return;
       }
       updatePosition();
     };
 
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('mousedown', onPointerDown, true);
     window.addEventListener('scroll', onViewportChange, true);
     window.addEventListener('resize', onViewportChange);
 
     return () => {
       if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('mousedown', onPointerDown, true);
       window.removeEventListener('scroll', onViewportChange, true);
       window.removeEventListener('resize', onViewportChange);
     };
@@ -253,16 +230,14 @@
     bind:this={triggerEl}
     type="button"
     aria-label={`Pull requests for ${issueKey}: ${summary.chipLabel}`}
-    aria-haspopup="dialog"
-    aria-expanded={isOpen}
+    title="Hover to preview PR readiness · Click to open PR details"
     onmouseenter={handleTriggerMouseEnter}
     onmouseleave={handleTriggerMouseLeave}
     onmousedown={(event) => event.stopPropagation()}
     onclick={handleTriggerClick}
     class={cn(
       'inline-flex cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition-colors',
-      chipToneClasses[summary.chipTone],
-      pinned && 'ring-2 ring-ring/50'
+      chipToneClasses[summary.chipTone]
     )}
   >
     <GitPullRequest class="size-3 shrink-0" aria-hidden="true" />
@@ -274,17 +249,11 @@
       bind:this={popoverEl}
       role="dialog"
       tabindex="-1"
-      aria-label={`Pull request readiness for ${issueKey}`}
+      aria-label={`Pull request readiness preview for ${issueKey}`}
       style={`top: ${posTop}px; left: ${posLeft}px;`}
       onmouseenter={handlePopoverMouseEnter}
       onmouseleave={handlePopoverMouseLeave}
       onmousedown={(event) => event.stopPropagation()}
-      onkeydown={(event) => {
-        if (event.key === 'Escape') {
-          event.stopPropagation();
-          closePopover(true);
-        }
-      }}
       class="fixed z-50 flex max-h-[min(28rem,calc(100vh-16px))] w-[22.5rem] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl border border-border-strong bg-surface text-left shadow-xl"
     >
       <!-- Header -->
@@ -294,15 +263,8 @@
           <span class="text-xs font-semibold text-foreground">Pull Requests ({summary.total})</span>
           <span class="truncate text-[11px] text-muted-foreground">· {summary.headerSummary}</span>
         </div>
-        {#if pinned}
-          <button
-            type="button"
-            onclick={() => closePopover(true)}
-            aria-label={`Close pull requests for ${issueKey}`}
-            class="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
-          >
-            <X class="size-3.5" aria-hidden="true" />
-          </button>
+        {#if onOpenSidebar}
+          <span class="shrink-0 text-[10px] text-muted-foreground">Click for sidebar</span>
         {/if}
       </div>
 
@@ -312,7 +274,7 @@
           <ul class="divide-y divide-border/70">
             {#each summary.open as item (`${item.pr.repo}#${item.pr.number}`)}
               <li class="space-y-1.5 px-3 py-2.5 text-xs">
-                <!-- Row 1: repo#num, title, target branch, age -->
+                <!-- Row 1: repo#num, target branch, age -->
                 <div class="flex items-start justify-between gap-2">
                   <div class="flex min-w-0 items-center gap-1.5">
                     <span

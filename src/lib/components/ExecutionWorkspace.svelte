@@ -106,6 +106,12 @@
 
   // Issue details inspector
   let inspectedIssue = $state<GitHubIssueOverlay | undefined>();
+  let inspectedTab = $state<'prs' | 'history'>('history');
+
+  function openInspector(issue: GitHubIssueOverlay, tab: 'prs' | 'history') {
+    inspectedIssue = issue;
+    inspectedTab = tab;
+  }
 
   async function loadExecution(options?: { forceRefresh?: boolean; fixVersions?: string[] }) {
     if (!project.github) {
@@ -821,7 +827,7 @@
           {manualHandleInput}
           onMoveIssueToStage={(entry: GitHubExecutionItem, nextOptionId: string, selectEl?: HTMLSelectElement) =>
             void handleStatusChange(entry, nextOptionId, selectEl)}
-          onInspectIssue={(issue: GitHubIssueOverlay) => (inspectedIssue = issue)}
+          onInspectIssue={openInspector}
           {onJumpToPlanItem}
           onDismissError={dismissMutationError}
           onToggleAssigneeEditor={toggleAssigneeEditor}
@@ -915,6 +921,7 @@
                               issueKey={issue.key}
                               pullRequests={issue.pullRequests}
                               {peopleByHandle}
+                              onOpenSidebar={() => openInspector(issue, 'prs')}
                             />
 
                             {#if entry.linkedWbsItems.length > 0}
@@ -967,7 +974,7 @@
                           <Button
                             size="sm"
                             variant="ghost"
-                            onclick={() => (inspectedIssue = issue)}
+                            onclick={() => openInspector(issue, 'history')}
                             aria-label={`Inspect stage history for ${issue.key}`}
                           >
                             <History class="size-3.5" aria-hidden="true" />
@@ -1119,5 +1126,12 @@
 </main>
 
 {#if inspectedIssue}
-  <ExecutionIssueInspector issue={inspectedIssue} {application} onClose={() => (inspectedIssue = undefined)} />
+  <ExecutionIssueInspector
+    issue={inspectedIssue}
+    initialTab={inspectedTab}
+    {peopleByHandle}
+    {application}
+    onIssueRefreshed={replaceIssueInSnapshot}
+    onClose={() => (inspectedIssue = undefined)}
+  />
 {/if}

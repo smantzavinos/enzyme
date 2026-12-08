@@ -353,27 +353,57 @@ describe('Slice 2 Execution Workspace UI (UC-4 to UC-6)', () => {
       expect(screen.getByLabelText<HTMLSelectElement>('Stage for acme/platform#10').value).toBe('opt_in_progress')
     );
 
-    // Inspect PR merge-readiness via click-to-pin popover directly on the PR chip
+    // Hovering the PR chip shows the compact merge-readiness popover preview
     const prChip = screen.getByRole('button', { name: /Pull requests for acme\/platform#10/i });
-    await fireEvent.click(prChip);
-    const prDialog = screen.getByRole('dialog', { name: 'Pull request readiness for acme/platform#10' });
-    expect(within(prDialog).getByText('ui-web#88')).toBeTruthy();
-    expect(within(prDialog).getByText('CI failing')).toBeTruthy();
-    expect(within(prDialog).getByText('Failing: unit-tests')).toBeTruthy();
-    expect(within(prDialog).getByTitle(/Grace Hopper \(@grace\) — Review requested/)).toBeTruthy();
-    expect(within(prDialog).getByTitle('2 unresolved review threads')).toBeTruthy();
-    expect(within(prDialog).getByText('+88 −19')).toBeTruthy();
-    // Merged PR renders as a compact 1-line row
-    expect(within(prDialog).getByText('auth-svc#41')).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: 'Close pull requests for acme/platform#10' }));
-    expect(screen.queryByRole('dialog', { name: 'Pull request readiness for acme/platform#10' })).toBeNull();
+    await fireEvent.mouseEnter(prChip);
+    const prPreview = await waitFor(() =>
+      screen.getByRole('dialog', { name: 'Pull request readiness preview for acme/platform#10' })
+    );
+    expect(within(prPreview).getByText('ui-web#88')).toBeTruthy();
+    expect(within(prPreview).getByText('CI failing')).toBeTruthy();
+    expect(within(prPreview).getByText('Failing: unit-tests')).toBeTruthy();
+    expect(within(prPreview).getByTitle(/Grace Hopper \(@grace\) — Review requested/)).toBeTruthy();
+    expect(within(prPreview).getByTitle('2 unresolved review threads')).toBeTruthy();
+    expect(within(prPreview).getByText('+88 −19')).toBeTruthy();
+    expect(within(prPreview).getByText('auth-svc#41')).toBeTruthy();
 
-    // Inspect issue stage transition history (separated from PR view)
+    // Clicking the PR chip dismisses the hover preview and opens the sidebar directly on Pull Requests
+    await fireEvent.click(prChip);
+    expect(screen.queryByRole('dialog', { name: 'Pull request readiness preview for acme/platform#10' })).toBeNull();
+    const sidebar = screen.getByRole('dialog', { name: 'Issue sidebar for acme/platform#10' });
+    expect(
+      within(sidebar)
+        .getByRole('tab', { name: /Pull Requests/i })
+        .getAttribute('aria-selected')
+    ).toBe('true');
+    expect(within(sidebar).getByText('acme/ui-web#88')).toBeTruthy();
+    expect(within(sidebar).getByText('Grace Hopper')).toBeTruthy();
+    expect(within(sidebar).getByText('Review requested')).toBeTruthy();
+    expect(within(sidebar).getByText('2 unresolved threads')).toBeTruthy();
+    expect(within(sidebar).getByText('auth-svc#41')).toBeTruthy();
+
+    // Refresh inside the sidebar requests forceRefresh: true
+    await fireEvent.click(within(sidebar).getByRole('button', { name: 'Refresh issue details' }));
+    await waitFor(() =>
+      expect(application.loadGitHubIssueDetails).toHaveBeenCalledWith('acme/platform', 10, { forceRefresh: true })
+    );
+
+    // Switching tabs inside the sidebar reveals Stage History cleanly separated from PRs
+    await fireEvent.click(within(sidebar).getByRole('tab', { name: /Stage History/i }));
+    await waitFor(() => expect(within(sidebar).getByText(/Stage Transition History/i)).toBeTruthy());
+    expect(within(sidebar).getByText(/Ready → In Progress/)).toBeTruthy();
+    await fireEvent.click(within(sidebar).getByRole('button', { name: 'Close issue sidebar' }));
+
+    // Clicking the Stage history icon opens the sidebar directly on Stage History
     await fireEvent.click(screen.getByRole('button', { name: /Inspect stage history for acme\/platform#10/i }));
-    await waitFor(() => expect(screen.getByText(/Stage Transition History/i)).toBeTruthy());
-    expect(screen.getByText(/Ready → In Progress/)).toBeTruthy();
-    expect(screen.queryByText(/Cross-Repository Pull Requests/i)).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: 'Close stage history' }));
+    const historySidebar = screen.getByRole('dialog', { name: 'Issue sidebar for acme/platform#10' });
+    expect(
+      within(historySidebar)
+        .getByRole('tab', { name: /Stage History/i })
+        .getAttribute('aria-selected')
+    ).toBe('true');
+    await waitFor(() => expect(within(historySidebar).getByText(/Stage Transition History/i)).toBeTruthy());
+    await fireEvent.click(within(historySidebar).getByRole('button', { name: 'Close issue sidebar' }));
 
     // Toggle active native Enzyme tasks (FR-4.5)
     await fireEvent.click(screen.getByLabelText('Include active native tasks'));
@@ -500,10 +530,10 @@ describe('Slice 2 Execution Workspace UI (UC-4 to UC-6)', () => {
     ).toBeTruthy();
     expect(readyCol).toBeTruthy();
 
-    // Clicking the card title opens the ExecutionIssueInspector (Stage History)
+    // Clicking the card title opens the ExecutionIssueInspector on Stage History
     await fireEvent.click(screen.getByRole('button', { name: 'Unified SSO authentication' }));
     await waitFor(() => expect(screen.getByText(/Stage Transition History/i)).toBeTruthy());
-    await fireEvent.click(screen.getByRole('button', { name: 'Close stage history' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Close issue sidebar' }));
 
     // Filtering by stage narrows the board columns and reveals Clear filters
     await fireEvent.change(screen.getByLabelText('Filter by stage'), { target: { value: 'Ready' } });

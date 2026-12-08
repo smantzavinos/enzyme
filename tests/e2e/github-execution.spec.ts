@@ -270,16 +270,17 @@ test('GitHub Planning & Execution end-to-end across UC-1 through UC-6', async ({
   await expect(inReviewColumn.locator('li[data-issue-key="acme/platform#11"]')).toBeVisible();
   await expect(page.getByLabel('Stage for acme/platform#11')).toHaveValue('opt_in_review');
 
-  // Inspect PR merge-readiness directly from the card PR chip popover (UC-5)
-  await page.getByRole('button', { name: /Pull requests for acme\/platform#10/i }).click();
-  const prPopover = page.getByRole('dialog', { name: 'Pull request readiness for acme/platform#10' });
+  // Hover PR chip for quick merge-readiness popover preview, then click to open PR sidebar (UC-5)
+  const prChip10 = page.getByRole('button', { name: /Pull requests for acme\/platform#10/i });
+  await prChip10.hover();
+  const prPopover = page.getByRole('dialog', { name: 'Pull request readiness preview for acme/platform#10' });
   await expect(prPopover).toBeVisible();
   await expect(prPopover.getByText('ui-web#88')).toBeVisible();
   await expect(prPopover.getByText('Failing: unit-tests')).toBeVisible();
   await expect(prPopover.getByText('GH')).toBeVisible();
   await expect(prPopover.getByText('auth-svc#41')).toBeVisible();
 
-  // Verify opening the PR popover never introduces ghost outer scrollbars
+  // Verify opening the PR hover popover never introduces ghost outer scrollbars
   const popoverOverflow = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
@@ -289,15 +290,26 @@ test('GitHub Planning & Execution end-to-end across UC-1 through UC-6', async ({
   expect(popoverOverflow.scrollWidth).toBe(popoverOverflow.clientWidth);
   expect(popoverOverflow.scrollHeight).toBe(popoverOverflow.clientHeight);
 
-  await page.getByRole('button', { name: 'Close pull requests for acme/platform#10' }).click();
+  // Clicking the PR chip dismisses the popover and opens the right sidebar directly on Pull Requests
+  await prChip10.click();
   await expect(prPopover).toHaveCount(0);
+  const issueSidebar = page.getByRole('dialog', { name: 'Issue sidebar for acme/platform#10' });
+  await expect(issueSidebar).toBeVisible();
+  await expect(issueSidebar.getByRole('tab', { name: /Pull Requests/i })).toHaveAttribute('aria-selected', 'true');
+  await expect(issueSidebar.getByText('acme/ui-web#88')).toBeVisible();
+  await expect(issueSidebar.getByText('Grace Hopper')).toBeVisible();
+  await expect(issueSidebar.getByText('2 unresolved threads')).toBeVisible();
+  await expect(issueSidebar.getByText('auth-svc#41')).toBeVisible();
+  await issueSidebar.getByRole('button', { name: 'Close issue sidebar' }).click();
+  await expect(issueSidebar).toHaveCount(0);
 
-  // Inspect Stage Transition History on #10 (separated from PR popover)
+  // Inspect Stage Transition History on #10 (opens sidebar directly on Stage History tab)
   await page.getByRole('button', { name: 'Inspect stage history for acme/platform#10' }).click();
-  await expect(page.getByText(/Stage Transition History/i)).toBeVisible();
-  await expect(page.getByText(/Ready → In Progress/)).toBeVisible();
-  await expect(page.getByText(/Cross-Repository Pull Requests/i)).toHaveCount(0);
-  await page.getByRole('button', { name: 'Close stage history' }).click();
+  await expect(issueSidebar).toBeVisible();
+  await expect(issueSidebar.getByRole('tab', { name: /Stage History/i })).toHaveAttribute('aria-selected', 'true');
+  await expect(issueSidebar.getByText(/Stage Transition History/i)).toBeVisible();
+  await expect(issueSidebar.getByText(/Ready → In Progress/)).toBeVisible();
+  await issueSidebar.getByRole('button', { name: 'Close issue sidebar' }).click();
 
   // Toggle Active Native Tasks (FR-4.5) and verify Jump to Plan
   await page.getByLabel('Include active native tasks').check();

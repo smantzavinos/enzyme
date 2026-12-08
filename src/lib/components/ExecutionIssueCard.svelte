@@ -51,7 +51,7 @@
     onDragStart: (event: DragEvent) => void;
     onDragEnd: () => void;
     onStageChange: (nextOptionId: string, selectEl: HTMLSelectElement) => void;
-    onInspect: () => void;
+    onInspect: (tab: 'prs' | 'history') => void;
     onJumpToPlanItem: (itemId: string) => void;
     onDismissError: () => void;
     onToggleAssigneeEditor: () => void;
@@ -136,11 +136,11 @@
   <div
     role="button"
     tabindex="0"
-    onclick={onInspect}
+    onclick={() => onInspect('history')}
     onkeydown={(event) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
-        onInspect();
+        onInspect('history');
       }
     }}
     class="mt-1.5 cursor-pointer text-left text-[13px] leading-snug font-medium text-foreground transition-colors hover:text-primary"
@@ -151,7 +151,12 @@
   <!-- Delivery & WBS Context -->
   <div class="mt-2.5 flex flex-col gap-1.5">
     <div class="flex flex-wrap items-center gap-1.5">
-      <ExecutionPrPopover issueKey={issue.key} pullRequests={issue.pullRequests} {peopleByHandle} />
+      <ExecutionPrPopover
+        issueKey={issue.key}
+        pullRequests={issue.pullRequests}
+        {peopleByHandle}
+        onOpenSidebar={() => onInspect('prs')}
+      />
 
       {#if showFixVersionBadge}
         {#if issue.fixVersion}
@@ -264,7 +269,7 @@
         size="icon"
         variant="ghost"
         class="size-7"
-        onclick={onInspect}
+        onclick={() => onInspect('history')}
         aria-label={`Inspect stage history for ${issue.key}`}
         title="Stage history"
       >

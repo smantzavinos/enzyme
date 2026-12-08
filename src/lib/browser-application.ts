@@ -158,12 +158,14 @@ export function createPlanApplication(selectedProject: () => string): PlanApplic
       if (!parsed.ok) throw new Error(parsed.error);
       return parsed.value;
     },
-    async loadGitHubIssueDetails(repo, number) {
+    async loadGitHubIssueDetails(repo, number, options) {
       const [owner, name] = repo.split('/');
       if (!owner || !name) throw new Error('Invalid GitHub repository.');
+      const params = new URLSearchParams({ project: selectedProject() });
+      if (options?.forceRefresh) params.set('refresh', '1');
       const parsed = parseGitHubIssueDetailsResponse(
         await requestJson(
-          `/api/github/issues/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${number}/details?${query()}`
+          `/api/github/issues/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${number}/details?${params}`
         )
       );
       if (!parsed.ok) throw new Error(parsed.error);

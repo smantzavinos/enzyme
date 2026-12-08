@@ -73,7 +73,11 @@ export interface PlanApplication {
     number: number;
     assignees: string[];
   }) => Promise<GitHubMutationItemResponse>;
-  loadGitHubIssueDetails: (repo: string, number: number) => Promise<GitHubIssueDetailsResponse>;
+  loadGitHubIssueDetails: (
+    repo: string,
+    number: number,
+    options?: { forceRefresh?: boolean }
+  ) => Promise<GitHubIssueDetailsResponse>;
   loadGitHubPeopleSummary: (
     since?: string,
     until?: string,

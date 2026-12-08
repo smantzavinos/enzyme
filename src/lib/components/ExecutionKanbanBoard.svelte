@@ -58,7 +58,7 @@
     draftAssignees: readonly string[];
     manualHandleInput: string;
     onMoveIssueToStage: (entry: GitHubExecutionItem, nextOptionId: string, selectEl?: HTMLSelectElement) => void;
-    onInspectIssue: (issue: GitHubIssueOverlay) => void;
+    onInspectIssue: (issue: GitHubIssueOverlay, tab: 'prs' | 'history') => void;
     onJumpToPlanItem: (itemId: string) => void;
     onDismissError: (issueKey: string) => void;
     onToggleAssigneeEditor: (entry: GitHubExecutionItem) => void;
@@ -283,7 +283,7 @@
                   onDragEnd={handleCardDragEnd}
                   onStageChange={(nextOptionId: string, selectEl: HTMLSelectElement) =>
                     onMoveIssueToStage(entry, nextOptionId, selectEl)}
-                  onInspect={() => onInspectIssue(entry.issue)}
+                  onInspect={(tab: 'prs' | 'history') => onInspectIssue(entry.issue, tab)}
                   {onJumpToPlanItem}
                   onDismissError={() => onDismissError(issueKey)}
                   onToggleAssigneeEditor={() => onToggleAssigneeEditor(entry)}
