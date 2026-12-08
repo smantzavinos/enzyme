@@ -763,4 +763,51 @@ describe('Slice 2 Execution Workspace UI (UC-4 to UC-6)', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(loadPeopleMock).toHaveBeenCalledTimes(2));
   });
+
+  it('populates the person filter with GitHub assignees from the board even when no roster handles are mapped', async () => {
+    const base = sampleProject();
+    // Strip all mapped GitHub handles from the Enzyme roster
+    const unmappedProject: WbsProject = {
+      ...base,
+      people: (base.people ?? []).map((person) => ({ ...person, githubHandle: undefined }))
+    };
+    const baseExec = executionFixture();
+    const secondIssue = {
+      ...baseExec.items[0].issue,
+      ref: { repo: 'acme/platform', number: 11 },
+      key: 'acme/platform#11',
+      title: 'Billing webhook retry queue',
+      assignees: ['linus'],
+      status: 'Ready',
+      statusOptionId: 'opt_ready',
+      pullRequests: []
+    };
+    const application = createFakeApplication(unmappedProject);
+    application.loadGitHubExecution = vi.fn(async () => ({
+      ...baseExec,
+      items: [baseExec.items[0], { issue: secondIssue, linkedWbsItems: [] }]
+    }));
+
+    render(PlanView, {
+      data: {
+        ok: true,
+        project: unmappedProject,
+        revision: 'rev-1',
+        projects: ['plan.json'],
+        selectedProject: 'plan.json'
+      },
+      application
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Execution' }));
+    await screen.findByText('Unified SSO authentication');
+
+    const personSelect = screen.getByLabelText<HTMLSelectElement>('Filter by person');
+    const optionValues = Array.from(personSelect.options).map((opt) => opt.value);
+    expect(optionValues).toEqual(['all', '__unassigned__', 'ada', 'linus']);
+
+    await fireEvent.change(personSelect, { target: { value: 'linus' } });
+    expect(screen.getByText('Billing webhook retry queue')).toBeTruthy();
+    expect(screen.queryByText('Unified SSO authentication')).toBeNull();
+  });
 });

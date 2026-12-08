@@ -278,7 +278,8 @@
       if (personFilter === '__unassigned__') {
         if (issue.assignees.length > 0) return false;
       } else if (personFilter !== 'all') {
-        if (!issue.assignees.includes(personFilter.toLowerCase())) return false;
+        const needle = personFilter.toLowerCase();
+        if (!issue.assignees.some((assignee) => assignee.toLowerCase() === needle)) return false;
       }
       if (stageFilter !== 'all') {
         const issueStage = issue.status ?? '__none__';
@@ -307,6 +308,31 @@
       labelFilter !== 'all' ||
       stalledOnly
   );
+
+  const filterablePeople = $derived.by(() => {
+    const byHandle = new Map<string, { handle: string; label: string }>();
+    for (const person of rosterPeople) {
+      if (!person.githubHandle) continue;
+      const handle = person.githubHandle.toLowerCase();
+      if (!byHandle.has(handle)) {
+        byHandle.set(handle, { handle, label: `${person.name} (@${person.githubHandle})` });
+      }
+    }
+    for (const entry of snapshot?.items ?? []) {
+      for (const rawHandle of entry.issue.assignees) {
+        const handle = rawHandle.toLowerCase();
+        if (!handle || byHandle.has(handle)) continue;
+        byHandle.set(handle, { handle, label: `@${rawHandle}` });
+      }
+    }
+    if (personFilter !== 'all' && personFilter !== '__unassigned__') {
+      const selected = personFilter.toLowerCase();
+      if (!byHandle.has(selected)) {
+        byHandle.set(selected, { handle: selected, label: `@${personFilter}` });
+      }
+    }
+    return [...byHandle.values()].sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
+  });
 
   const stageColumns = $derived.by(() =>
     buildStageColumns({
@@ -694,10 +720,8 @@
       <select aria-label="Filter by person" bind:value={personFilter} class={cn(selectClass, 'h-8 w-44 text-xs')}>
         <option value="all">All people</option>
         <option value="__unassigned__">Unassigned</option>
-        {#each rosterPeople.filter((p) => Boolean(p.githubHandle)) as person (person.id)}
-          <option value={person.githubHandle!.toLowerCase()}>
-            {person.name} (@{person.githubHandle})
-          </option>
+        {#each filterablePeople as person (person.handle)}
+          <option value={person.handle}>{person.label}</option>
         {/each}
       </select>
 
