@@ -7,6 +7,7 @@ import type {
   JiraSubtask,
   JiraSubtaskSummary
 } from '$lib/jira';
+import { nativeFetch } from '$lib/server/native-fetch';
 
 export interface JiraConfiguration {
   baseUrl: string;
@@ -180,7 +181,7 @@ export class JiraClient {
 
   constructor(
     private readonly configuration: JiraConfiguration,
-    private readonly fetcher: JiraFetch = fetch,
+    private readonly fetcher: JiraFetch = nativeFetch,
     private readonly timeoutMs = 10_000
   ) {
     this.#baseUrl = configuration.baseUrl.replace(/\/$/, '');

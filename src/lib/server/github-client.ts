@@ -18,6 +18,7 @@ import {
   type GitHubSingleSelectOption,
   type GitHubStageTransition
 } from '$lib/github';
+import { nativeFetch } from '$lib/server/native-fetch';
 
 export const DEFAULT_GITHUB_API_URL = 'https://api.github.com';
 
@@ -921,7 +922,7 @@ export class GitHubClient {
   private readonly config: GitHubConfiguration;
   private readonly fetcher: GitHubFetch;
 
-  constructor(config: GitHubConfiguration, fetcher: GitHubFetch = fetch) {
+  constructor(config: GitHubConfiguration, fetcher: GitHubFetch = nativeFetch) {
     this.config = config;
     this.fetcher = fetcher;
   }
