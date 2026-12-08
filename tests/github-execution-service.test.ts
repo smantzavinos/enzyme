@@ -576,4 +576,45 @@ describe('GitHub Slice 2 services (UC-4 to UC-6)', () => {
     expect(allSnap.items.map((e) => e.issue.ref.number).sort((a, b) => a - b)).toEqual([10, 11, 12, 13]);
     expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
   });
+
+  it('batch-hydrates rich PR merge-readiness fields once and serves them from per-PR cache across views', async () => {
+    const cache = createGitHubReadCache();
+    state.requestLog = [];
+
+    const snap = await getExecutionSnapshot('plan.json', { ...deps(), cache });
+    expect(snap.ok).toBe(true);
+    if (!snap.ok) return;
+
+    const issue10 = snap.items.find((entry) => entry.issue.ref.number === 10)!;
+    const uiPr = issue10.issue.pullRequests.find((pr) => pr.repo === 'acme/ui-web' && pr.number === 88)!;
+    expect(uiPr.nodeId).toBe('PR_ui_88');
+    expect(uiPr.requestedReviewers).toEqual(['grace']);
+    expect(uiPr.unresolvedThreadCount).toBe(2);
+    expect(uiPr.mergeable).toBe('mergeable');
+    expect(uiPr.mergeStateStatus).toBe('unstable');
+    expect(uiPr.baseRefName).toBe('main');
+    expect(uiPr.additions).toBe(88);
+    expect(uiPr.deletions).toBe(19);
+    expect(uiPr.checkSummary).toEqual({
+      total: 3,
+      passing: 2,
+      failing: 1,
+      pending: 0,
+      failingNames: ['unit-tests']
+    });
+
+    const authPr = issue10.issue.pullRequests.find((pr) => pr.repo === 'acme/auth-svc' && pr.number === 41)!;
+    expect(authPr.reviews?.map((r) => [r.author, r.state])).toEqual([['grace', 'approved']]);
+    expect(authPr.mergedAt).toBeTruthy();
+
+    expect(state.requestLog.filter((e) => e.operation === 'HydratePullRequests')).toHaveLength(1);
+
+    // Subsequent execution snapshot and issue details hit per-PR cache with zero extra HydratePullRequests calls
+    const countAfterFirst = state.requestLog.length;
+    const snap2 = await getExecutionSnapshot('plan.json', { ...deps(), cache });
+    expect(snap2.ok).toBe(true);
+    const details = await getGitHubIssueDetails('plan.json', 'acme', 'platform', 10, { ...deps(), cache });
+    expect(details.ok).toBe(true);
+    expect(state.requestLog).toHaveLength(countAfterFirst);
+  });
 });

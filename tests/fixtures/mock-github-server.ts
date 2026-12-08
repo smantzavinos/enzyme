@@ -1,6 +1,13 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
+export interface MockPrCheckContext {
+  name: string;
+  status?: 'COMPLETED' | 'IN_PROGRESS' | 'QUEUED';
+  conclusion?: 'SUCCESS' | 'FAILURE' | 'NEUTRAL' | 'SKIPPED' | null;
+}
+
 export interface MockPrRecord {
+  nodeId?: string;
   repo: string;
   number: number;
   title: string;
@@ -10,12 +17,25 @@ export interface MockPrRecord {
   isDraft: boolean;
   reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null;
   checkState: 'SUCCESS' | 'FAILURE' | 'PENDING' | null;
+  checkContexts?: MockPrCheckContext[];
   requestedReviewers: string[];
+  requestedTeams?: string[];
+  mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
+  mergeStateStatus?: 'CLEAN' | 'BLOCKED' | 'BEHIND' | 'DIRTY' | 'UNSTABLE' | 'DRAFT' | 'HAS_HOOKS' | 'UNKNOWN';
+  unresolvedThreadCount?: number;
+  autoMergeEnabled?: boolean;
+  baseRefName?: string;
+  additions?: number;
+  deletions?: number;
   createdAt: string;
   mergedAt?: string;
   closedAt?: string;
   updatedAt: string;
-  reviews: { author: string; submittedAt: string }[];
+  reviews: {
+    author: string;
+    state?: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED';
+    submittedAt: string;
+  }[];
 }
 
 export interface MockTransition {
@@ -102,6 +122,7 @@ export function createDefaultMockGitHubState(nowIso = '2026-08-10T12:00:00.000Z'
   const hoursAgo = (hours: number) => new Date(nowMs - hours * 3_600_000).toISOString();
 
   const prAuthMerged: MockPrRecord = {
+    nodeId: 'PR_auth_41',
     repo: 'acme/auth-svc',
     number: 41,
     title: 'Add OIDC token validation middleware',
@@ -112,13 +133,17 @@ export function createDefaultMockGitHubState(nowIso = '2026-08-10T12:00:00.000Z'
     reviewDecision: 'APPROVED',
     checkState: 'SUCCESS',
     requestedReviewers: [],
+    baseRefName: 'main',
+    additions: 142,
+    deletions: 38,
     createdAt: hoursAgo(20),
     mergedAt: hoursAgo(5),
     updatedAt: hoursAgo(5),
-    reviews: [{ author: 'grace', submittedAt: hoursAgo(6) }]
+    reviews: [{ author: 'grace', state: 'APPROVED', submittedAt: hoursAgo(6) }]
   };
 
   const prUiOpen: MockPrRecord = {
+    nodeId: 'PR_ui_88',
     repo: 'acme/ui-web',
     number: 88,
     title: 'Wire SSO sign-in flow',
@@ -128,13 +153,25 @@ export function createDefaultMockGitHubState(nowIso = '2026-08-10T12:00:00.000Z'
     isDraft: false,
     reviewDecision: 'REVIEW_REQUIRED',
     checkState: 'FAILURE',
+    checkContexts: [
+      { name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'unit-tests', status: 'COMPLETED', conclusion: 'FAILURE' },
+      { name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }
+    ],
     requestedReviewers: ['grace'],
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'UNSTABLE',
+    unresolvedThreadCount: 2,
+    baseRefName: 'main',
+    additions: 88,
+    deletions: 19,
     createdAt: hoursAgo(10),
     updatedAt: hoursAgo(2),
     reviews: []
   };
 
   const prBillingDraft: MockPrRecord = {
+    nodeId: 'PR_billing_19',
     repo: 'acme/billing-svc',
     number: 19,
     title: 'Draft invoice webhook handler',
@@ -144,7 +181,13 @@ export function createDefaultMockGitHubState(nowIso = '2026-08-10T12:00:00.000Z'
     isDraft: true,
     reviewDecision: null,
     checkState: 'PENDING',
+    checkContexts: [{ name: 'ci', status: 'IN_PROGRESS', conclusion: null }],
     requestedReviewers: ['ada'],
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'DRAFT',
+    baseRefName: 'main',
+    additions: 54,
+    deletions: 4,
     createdAt: hoursAgo(8),
     updatedAt: hoursAgo(1),
     reviews: []
@@ -306,8 +349,14 @@ export function createDefaultMockGitHubState(nowIso = '2026-08-10T12:00:00.000Z'
   };
 }
 
+function prNodeId(pr: MockPrRecord): string {
+  return pr.nodeId ?? `PR_${pr.repo.replace(/[^a-zA-Z0-9]/g, '_')}_${pr.number}`;
+}
+
 function formatPrGraphql(pr: MockPrRecord) {
+  const unresolvedCount = pr.unresolvedThreadCount ?? 0;
   return {
+    id: prNodeId(pr),
     number: pr.number,
     title: pr.title,
     url: pr.url,
@@ -318,13 +367,55 @@ function formatPrGraphql(pr: MockPrRecord) {
     closedAt: pr.closedAt ?? null,
     updatedAt: pr.updatedAt,
     reviewDecision: pr.reviewDecision,
+    mergeable: pr.mergeable ?? 'MERGEABLE',
+    mergeStateStatus: pr.mergeStateStatus ?? (pr.isDraft ? 'DRAFT' : 'CLEAN'),
+    baseRefName: pr.baseRefName ?? 'main',
+    additions: pr.additions ?? 0,
+    deletions: pr.deletions ?? 0,
+    autoMergeRequest: pr.autoMergeEnabled ? { enabledAt: pr.updatedAt } : null,
     repository: { nameWithOwner: pr.repo },
     author: { login: pr.author },
     reviewRequests: {
-      nodes: pr.requestedReviewers.map((login) => ({ requestedReviewer: { login } }))
+      nodes: [
+        ...pr.requestedReviewers.map((login) => ({ requestedReviewer: { login } })),
+        ...(pr.requestedTeams ?? []).map((slug) => ({ requestedReviewer: { slug, name: slug } }))
+      ]
+    },
+    latestOpinionatedReviews: {
+      nodes: pr.reviews.map((review) => ({
+        state: review.state ?? 'APPROVED',
+        submittedAt: review.submittedAt,
+        author: { login: review.author }
+      }))
+    },
+    reviewThreads: {
+      nodes: Array.from({ length: unresolvedCount }, () => ({ isResolved: false }))
     },
     commits: {
-      nodes: pr.checkState ? [{ commit: { statusCheckRollup: { state: pr.checkState } } }] : []
+      nodes:
+        pr.checkState || pr.checkContexts
+          ? [
+              {
+                commit: {
+                  statusCheckRollup: {
+                    state: pr.checkState ?? 'SUCCESS',
+                    ...(pr.checkContexts
+                      ? {
+                          contexts: {
+                            nodes: pr.checkContexts.map((ctx) => ({
+                              __typename: 'CheckRun',
+                              name: ctx.name,
+                              status: ctx.status ?? 'COMPLETED',
+                              conclusion: ctx.conclusion ?? null
+                            }))
+                          }
+                        }
+                      : {})
+                  }
+                }
+              }
+            ]
+          : []
     },
     reviews: {
       nodes: pr.reviews.map((review) => ({
@@ -567,6 +658,17 @@ function handleRequest(
         .map((id) => state.issues.find((entry) => entry.nodeId === id))
         .filter((issue): issue is MockIssueRecord => Boolean(issue))
         .map((issue) => formatIssueGraphql(state, issue));
+      return { status: 200, json: { data: { nodes } } };
+    }
+
+    if (query.includes('HydratePullRequests')) {
+      const requestedIds = Array.isArray(vars.ids) ? vars.ids.filter((id): id is string => typeof id === 'string') : [];
+      const allPrs: MockPrRecord[] = [...state.issues.flatMap((issue) => issue.pullRequests), ...state.extraPrs];
+      const byId = new Map(allPrs.map((pr) => [prNodeId(pr), pr]));
+      const nodes = requestedIds
+        .map((id) => byId.get(id))
+        .filter((pr): pr is MockPrRecord => Boolean(pr))
+        .map((pr) => formatPrGraphql(pr));
       return { status: 200, json: { data: { nodes } } };
     }
 

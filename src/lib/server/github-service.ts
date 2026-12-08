@@ -391,6 +391,10 @@ function issueEntityKey(cacheScope: string, projectId: string, issueKey: string)
   return `${cacheScope}:item:${projectId}:${issueKey}`;
 }
 
+function prEntityKey(cacheScope: string, prNodeId: string): string {
+  return `${cacheScope}:pr:${prNodeId}`;
+}
+
 function trackingIssuesCacheKey(cacheScope: string, trackingRepo: string): string {
   return `${cacheScope}:tracking-issues:${trackingRepo.toLowerCase()}`;
 }
@@ -486,6 +490,112 @@ function patchCachedProjectItem(
   }
 }
 
+async function enrichItemsWithPrReadinessCached(
+  client: GitHubClient,
+  cache: GitHubReadCache | undefined,
+  cacheScope: string,
+  items: readonly RawGitHubProjectItem[],
+  nowMs: number,
+  forceRefresh: boolean
+): Promise<{ items: RawGitHubProjectItem[]; oldestPrFetchedAtMs?: number }> {
+  const uniquePrIds: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    for (const pr of item.pullRequests) {
+      if (pr.nodeId && !seen.has(pr.nodeId)) {
+        seen.add(pr.nodeId);
+        uniquePrIds.push(pr.nodeId);
+      }
+    }
+  }
+  if (uniquePrIds.length === 0) return { items: [...items] };
+
+  const prByNodeId = new Map<string, GitHubLinkedPullRequest>();
+  const missingIds: string[] = [];
+  const staleIds: string[] = [];
+  let oldestPrFetchedAtMs: number | undefined;
+
+  for (const nodeId of uniquePrIds) {
+    if (!forceRefresh && cache) {
+      const hit = cache.getEntry<GitHubLinkedPullRequest>(prEntityKey(cacheScope, nodeId), nowMs);
+      if (hit) {
+        prByNodeId.set(nodeId, hit.value);
+        if (oldestPrFetchedAtMs === undefined || hit.fetchedAtMs < oldestPrFetchedAtMs) {
+          oldestPrFetchedAtMs = hit.fetchedAtMs;
+        }
+        if (hit.stale) staleIds.push(nodeId);
+        continue;
+      }
+    }
+    missingIds.push(nodeId);
+  }
+
+  if (missingIds.length > 0) {
+    const sortedIds = [...missingIds].sort().join(',');
+    const batchKey = forceRefresh
+      ? `force-hydrate-prs:${cacheScope}:${nowMs}:${sortedIds}`
+      : `hydrate-prs:${cacheScope}:${sortedIds}`;
+    const loadPrs = async (): Promise<GitHubLinkedPullRequest[]> => {
+      const hydrated = await client.hydratePullRequests(missingIds);
+      if (cache) {
+        for (const pr of hydrated) {
+          if (!pr.nodeId) continue;
+          cache.set(
+            prEntityKey(cacheScope, pr.nodeId),
+            pr,
+            PRS_ACTIVITY_FRESH_TTL_MS,
+            nowMs,
+            PRS_ACTIVITY_STALE_TTL_MS
+          );
+        }
+      }
+      return hydrated;
+    };
+    const freshlyHydrated = cache ? await cache.runInFlight(batchKey, loadPrs) : await loadPrs();
+    for (const pr of freshlyHydrated) {
+      if (pr.nodeId) prByNodeId.set(pr.nodeId, pr);
+    }
+  }
+
+  if (staleIds.length > 0 && cache) {
+    const sortedStale = [...staleIds].sort().join(',');
+    void cache.runInFlight(`swr-hydrate-prs:${cacheScope}:${sortedStale}`, async () => {
+      try {
+        const refreshed = await client.hydratePullRequests(staleIds);
+        for (const pr of refreshed) {
+          if (!pr.nodeId) continue;
+          cache.set(
+            prEntityKey(cacheScope, pr.nodeId),
+            pr,
+            PRS_ACTIVITY_FRESH_TTL_MS,
+            nowMs,
+            PRS_ACTIVITY_STALE_TTL_MS
+          );
+        }
+      } catch {
+        // Keep stale PR readiness entries on transient refresh errors.
+      }
+    });
+  }
+
+  const enriched = items.map((item) => {
+    if (item.pullRequests.length === 0) return item;
+    let changed = false;
+    const pullRequests = item.pullRequests.map((pr) => {
+      const hydrated = pr.nodeId ? prByNodeId.get(pr.nodeId) : undefined;
+      if (!hydrated) return pr;
+      changed = true;
+      return hydrated;
+    });
+    return changed ? { ...item, pullRequests } : item;
+  });
+
+  return {
+    items: enriched,
+    ...(oldestPrFetchedAtMs !== undefined ? { oldestPrFetchedAtMs } : {})
+  };
+}
+
 async function hydrateMatchingItemsCached(
   client: GitHubClient,
   cache: GitHubReadCache | undefined,
@@ -570,7 +680,11 @@ async function hydrateMatchingItemsCached(
   }
 
   const ordered = matching.map((meta) => resolvedByKey.get(formatGitHubIssueRef(meta.ref)) ?? meta);
-  return { items: ordered, fetchedAtMs: oldestFetchedAtMs };
+  const prEnriched = await enrichItemsWithPrReadinessCached(client, cache, cacheScope, ordered, nowMs, forceRefresh);
+  if (prEnriched.oldestPrFetchedAtMs !== undefined && prEnriched.oldestPrFetchedAtMs < oldestFetchedAtMs) {
+    oldestFetchedAtMs = prEnriched.oldestPrFetchedAtMs;
+  }
+  return { items: prEnriched.items, fetchedAtMs: oldestFetchedAtMs };
 }
 
 function filterMetadataByFixVersions(
@@ -1540,7 +1654,15 @@ export async function getGitHubIssueDetails(
       githubConfig && schema
         ? resolveStatusRoles(githubConfig, schema.statusField?.options ?? []).doneStatusNames
         : (githubConfig?.doneStatusNames ?? []);
-    const raw = rawResult.value;
+    const enrichedDetails = await enrichItemsWithPrReadinessCached(
+      client,
+      prepared.cache,
+      prepared.cacheScope,
+      [rawResult.value],
+      nowMs,
+      prepared.forceRefresh
+    );
+    const raw = enrichedDetails.items[0] ?? rawResult.value;
     const overlay = toOverlay(raw, githubConfig, doneStatusNames, nowMs);
     return {
       ok: true,

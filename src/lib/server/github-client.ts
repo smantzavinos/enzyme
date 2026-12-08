@@ -6,6 +6,11 @@ import {
   type GitHubIssueReference,
   type GitHubLinkedPullRequest,
   type GitHubPrCheckState,
+  type GitHubPrCheckSummary,
+  type GitHubPrMergeableState,
+  type GitHubPrMergeStatus,
+  type GitHubPrReviewEntry,
+  type GitHubPrReviewerDecision,
   type GitHubPrReviewState,
   type GitHubPrState,
   type GitHubProjectField,
@@ -159,6 +164,97 @@ function mapReviewState(decision: string | undefined): GitHubPrReviewState {
   return 'none';
 }
 
+function mapReviewerDecision(state: string | undefined): GitHubPrReviewerDecision | undefined {
+  const upper = (state ?? '').toUpperCase();
+  if (upper === 'APPROVED') return 'approved';
+  if (upper === 'CHANGES_REQUESTED') return 'changes-requested';
+  if (upper === 'COMMENTED') return 'commented';
+  if (upper === 'DISMISSED') return 'dismissed';
+  return undefined;
+}
+
+function mapMergeableState(value: string | undefined): GitHubPrMergeableState | undefined {
+  const upper = (value ?? '').toUpperCase();
+  if (upper === 'MERGEABLE') return 'mergeable';
+  if (upper === 'CONFLICTING') return 'conflicting';
+  if (upper === 'UNKNOWN') return 'unknown';
+  return undefined;
+}
+
+function mapMergeStatus(value: string | undefined): GitHubPrMergeStatus | undefined {
+  const upper = (value ?? '').toUpperCase();
+  if (upper === 'CLEAN') return 'clean';
+  if (upper === 'BLOCKED') return 'blocked';
+  if (upper === 'BEHIND') return 'behind';
+  if (upper === 'DIRTY') return 'dirty';
+  if (upper === 'UNSTABLE') return 'unstable';
+  if (upper === 'DRAFT') return 'draft';
+  if (upper === 'HAS_HOOKS') return 'has-hooks';
+  if (upper === 'UNKNOWN') return 'unknown';
+  return undefined;
+}
+
+function parseCheckSummary(rollup: Record<string, unknown> | undefined): GitHubPrCheckSummary | undefined {
+  const contexts = record(rollup?.contexts);
+  const nodes = asArray(contexts?.nodes);
+  if (nodes.length === 0) return undefined;
+  let total = 0;
+  let passing = 0;
+  let failing = 0;
+  let pending = 0;
+  const failingNames: string[] = [];
+
+  for (const rawNode of nodes) {
+    const ctx = record(rawNode);
+    if (!ctx) continue;
+    const typename = str(ctx.__typename);
+    if (typename === 'CheckRun' || (typeof ctx.status === 'string' && typeof ctx.name === 'string')) {
+      total += 1;
+      const runStatus = (str(ctx.status) ?? '').toUpperCase();
+      const conclusion = (str(ctx.conclusion) ?? '').toUpperCase();
+      const name = str(ctx.name) ?? 'check';
+      if (runStatus !== 'COMPLETED') {
+        pending += 1;
+      } else if (conclusion === 'SUCCESS' || conclusion === 'NEUTRAL' || conclusion === 'SKIPPED') {
+        passing += 1;
+      } else if (
+        conclusion === 'FAILURE' ||
+        conclusion === 'TIMED_OUT' ||
+        conclusion === 'CANCELLED' ||
+        conclusion === 'ACTION_REQUIRED' ||
+        conclusion === 'STARTUP_FAILURE' ||
+        conclusion === 'STALE'
+      ) {
+        failing += 1;
+        if (!failingNames.includes(name)) failingNames.push(name);
+      } else {
+        pending += 1;
+      }
+    } else if (typename === 'StatusContext' || (typeof ctx.context === 'string' && typeof ctx.state === 'string')) {
+      total += 1;
+      const ctxState = (str(ctx.state) ?? '').toUpperCase();
+      const name = str(ctx.context) ?? 'status';
+      if (ctxState === 'SUCCESS') {
+        passing += 1;
+      } else if (ctxState === 'FAILURE' || ctxState === 'ERROR') {
+        failing += 1;
+        if (!failingNames.includes(name)) failingNames.push(name);
+      } else {
+        pending += 1;
+      }
+    }
+  }
+
+  if (total === 0) return undefined;
+  return {
+    total,
+    passing,
+    failing,
+    pending,
+    ...(failingNames.length > 0 ? { failingNames } : {})
+  };
+}
+
 function parseGraphqlPr(node: unknown): GitHubLinkedPullRequest | undefined {
   const obj = record(node);
   if (!obj) return undefined;
@@ -168,6 +264,7 @@ function parseGraphqlPr(node: unknown): GitHubLinkedPullRequest | undefined {
   const title = str(obj.title);
   const url = str(obj.url);
   if (!repo || number === undefined || !title || !url) return undefined;
+  const nodeId = str(obj.id);
   const authorObj = record(obj.author);
   const author = normalizeGitHubHandle(str(authorObj?.login) ?? '') ?? str(authorObj?.login) ?? 'unknown';
   const isDraft = obj.isDraft === true;
@@ -179,18 +276,58 @@ function parseGraphqlPr(node: unknown): GitHubLinkedPullRequest | undefined {
   const commitDetail = record(lastCommit?.commit);
   const rollup = record(commitDetail?.statusCheckRollup);
   const checkState = mapCheckState(str(rollup?.state));
+  const checkSummary = parseCheckSummary(rollup);
   const reviewState = mapReviewState(str(obj.reviewDecision));
 
   const requestsObj = record(obj.reviewRequests);
   const requestedReviewers: string[] = [];
+  const requestedTeams: string[] = [];
   for (const reqNode of asArray(requestsObj?.nodes)) {
     const req = record(reqNode);
     const reviewer = record(req?.requestedReviewer);
     const login = normalizeGitHubHandle(str(reviewer?.login) ?? '');
-    if (login && !requestedReviewers.includes(login)) requestedReviewers.push(login);
+    if (login) {
+      if (!requestedReviewers.includes(login)) requestedReviewers.push(login);
+      continue;
+    }
+    const teamLabel = str(reviewer?.slug) ?? str(reviewer?.name);
+    if (teamLabel && !requestedTeams.includes(teamLabel)) {
+      requestedTeams.push(teamLabel);
+    }
   }
 
+  const latestReviewsObj = record(obj.latestOpinionatedReviews);
+  const reviews: GitHubPrReviewEntry[] = [];
+  for (const revNode of asArray(latestReviewsObj?.nodes)) {
+    const rev = record(revNode);
+    const revAuthor = normalizeGitHubHandle(str(record(rev?.author)?.login) ?? '');
+    const revState = mapReviewerDecision(str(rev?.state));
+    if (!revAuthor || !revState) continue;
+    const submittedAt = str(rev?.submittedAt);
+    reviews.push({
+      author: revAuthor,
+      state: revState,
+      ...(submittedAt ? { submittedAt } : {})
+    });
+  }
+
+  const reviewThreadsObj = record(obj.reviewThreads);
+  let unresolvedThreadCount: number | undefined;
+  if (reviewThreadsObj) {
+    const threadNodes = asArray(reviewThreadsObj.nodes);
+    unresolvedThreadCount = threadNodes.filter((entry) => record(entry)?.isResolved === false).length;
+  }
+
+  const mergeable = mapMergeableState(str(obj.mergeable));
+  const mergeStateStatus = mapMergeStatus(str(obj.mergeStateStatus));
+  const autoMergeEnabled = Boolean(str(record(obj.autoMergeRequest)?.enabledAt));
+  const baseRefName = str(obj.baseRefName);
+  const additions = num(obj.additions);
+  const deletions = num(obj.deletions);
+  const mergedAt = str(obj.mergedAt);
+
   return {
+    ...(nodeId ? { nodeId } : {}),
     repo,
     number,
     title,
@@ -200,6 +337,17 @@ function parseGraphqlPr(node: unknown): GitHubLinkedPullRequest | undefined {
     checkState,
     reviewState,
     requestedReviewers,
+    ...(requestedTeams.length > 0 ? { requestedTeams } : {}),
+    ...(reviews.length > 0 ? { reviews } : {}),
+    ...(checkSummary ? { checkSummary } : {}),
+    ...(mergeable ? { mergeable } : {}),
+    ...(mergeStateStatus ? { mergeStateStatus } : {}),
+    ...(unresolvedThreadCount !== undefined ? { unresolvedThreadCount } : {}),
+    ...(autoMergeEnabled ? { autoMergeEnabled: true } : {}),
+    ...(baseRefName ? { baseRefName } : {}),
+    ...(additions !== undefined && additions >= 0 ? { additions } : {}),
+    ...(deletions !== undefined && deletions >= 0 ? { deletions } : {}),
+    ...(mergedAt ? { mergedAt } : {}),
     updatedAt: str(obj.updatedAt) ?? str(obj.createdAt) ?? new Date(0).toISOString()
   };
 }
@@ -351,6 +499,7 @@ function parseIssueDetails(
 }
 
 const PR_LIGHT_FRAGMENT = `
+  id
   number
   title
   url
@@ -358,6 +507,7 @@ const PR_LIGHT_FRAGMENT = `
   isDraft
   createdAt
   updatedAt
+  mergedAt
   reviewDecision
   repository { nameWithOwner }
   author { login }
@@ -380,6 +530,7 @@ const PR_REVIEW_QUEUE_FRAGMENT = `
     nodes {
       requestedReviewer {
         ... on User { login }
+        ... on Team { slug name }
       }
     }
   }
@@ -391,6 +542,61 @@ const PR_DETAIL_FRAGMENT = `
     nodes {
       commit {
         statusCheckRollup { state }
+      }
+    }
+  }
+`;
+
+const PR_READINESS_FRAGMENT = `
+  id
+  number
+  title
+  url
+  state
+  isDraft
+  createdAt
+  updatedAt
+  mergedAt
+  reviewDecision
+  mergeable
+  mergeStateStatus
+  baseRefName
+  additions
+  deletions
+  autoMergeRequest { enabledAt }
+  repository { nameWithOwner }
+  author { login }
+  reviewRequests(first: 10) {
+    nodes {
+      requestedReviewer {
+        ... on User { login }
+        ... on Team { slug name }
+      }
+    }
+  }
+  latestOpinionatedReviews(first: 10) {
+    nodes {
+      state
+      submittedAt
+      author { login }
+    }
+  }
+  reviewThreads(first: 30) {
+    nodes { isResolved }
+  }
+  commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup {
+          state
+          contexts(first: 25) {
+            nodes {
+              __typename
+              ... on CheckRun { name status conclusion }
+              ... on StatusContext { context state }
+            }
+          }
+        }
       }
     }
   }
@@ -1080,6 +1286,39 @@ export class GitHubClient {
         pullRequests: enriched.pullRequests
       };
     });
+  }
+
+  /** Batch-hydrate merge-readiness metadata for unique PullRequest node IDs without timelineItems multiplication. */
+  async hydratePullRequests(prNodeIds: readonly string[]): Promise<GitHubLinkedPullRequest[]> {
+    const uniqueIds = [...new Set(prNodeIds.filter((id) => Boolean(id)))];
+    if (!uniqueIds.length) return [];
+    const chunks: string[][] = [];
+    for (let i = 0; i < uniqueIds.length; i += HYDRATE_BATCH_SIZE) {
+      chunks.push(uniqueIds.slice(i, i + HYDRATE_BATCH_SIZE));
+    }
+
+    const batchResults = await mapConcurrent(chunks, 3, async (ids) => {
+      const data = await this.graphql(
+        `
+        query HydratePullRequests($ids: [ID!]!) {
+          nodes(ids: $ids) {
+            ... on PullRequest { ${PR_READINESS_FRAGMENT} }
+          }
+        }
+        `,
+        { ids }
+      );
+      return asArray(data.nodes);
+    });
+
+    const hydrated: GitHubLinkedPullRequest[] = [];
+    for (const nodes of batchResults) {
+      for (const node of nodes) {
+        const parsed = parseGraphqlPr(node);
+        if (parsed) hydrated.push(parsed);
+      }
+    }
+    return hydrated;
   }
 
   async listProjectItems(
