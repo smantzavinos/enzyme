@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import {
     CalendarDays,
+    CircleCheck,
     CornerDownRight,
     FileWarning,
     Funnel,
@@ -88,6 +89,7 @@
     filterVisibleItems,
     findItem,
     findParent,
+    isItemCompleted,
     labelKey,
     projectLabels,
     visibleItems,
@@ -102,6 +104,7 @@
   const OUTLINE_WIDTH_KEY = 'enzyme-outline-width';
   const GANTT_ZOOM_KEY = 'enzyme-gantt-zoom';
   const DETAILS_COLLAPSED_KEY = 'enzyme-details-collapsed';
+  const HIDE_COMPLETED_KEY = 'enzyme-hide-completed';
 
   const today = new Date().toISOString().slice(0, 10);
 
@@ -154,6 +157,8 @@
   let zoom = $state<GanttZoomLevel>('day');
   /** Details sidebar visibility, another local view preference. */
   let detailsCollapsed = $state(false);
+  /** Hide 100%-completed items from the Plan outline and Gantt timeline. */
+  let hideCompleted = $state(false);
   /** Optional outline fields and their order, a local view preference. */
   let outlineColumns = $state<OutlineColumnId[]>([...DEFAULT_OUTLINE_COLUMNS]);
   let outlineColumnWidths = $state<OutlineColumnWidths>({});
@@ -205,11 +210,26 @@
           includeCollapsedMatches,
           labelFilter,
           personFilterIds,
-          sprintIssueKeys
+          sprintIssueKeys,
+          hideCompleted
         )
       : { rows: [], matchingIds: new Set<string>() }
   );
   const visible = $derived(filtered.rows);
+  const hiddenCompletedCount = $derived.by(() => {
+    if (!project || !hideCompleted) return 0;
+    const totalWithoutHidingCompleted = filterVisibleItems(
+      project,
+      expanded,
+      searchQuery,
+      includeCollapsedMatches,
+      labelFilter,
+      personFilterIds,
+      sprintIssueKeys,
+      false
+    ).rows.length;
+    return Math.max(0, totalWithoutHidingCompleted - visible.length);
+  });
   const matchingIds = $derived(filtered.matchingIds);
   const filtering = $derived(
     Boolean(labelFilter || personFilterIds.length || searchQuery.trim() || sprintIssueKeys !== undefined)
@@ -287,6 +307,9 @@
   });
   $effect(() => {
     if (readPreference(DETAILS_COLLAPSED_KEY) === 'true') detailsCollapsed = true;
+  });
+  $effect(() => {
+    if (readPreference(HIDE_COMPLETED_KEY) === 'true') hideCompleted = true;
   });
   const showJiraStatus = $derived(outlineColumns.includes('jira'));
   const showGitHubStatus = $derived(outlineColumns.includes('github'));
@@ -383,7 +406,9 @@
    * preference before focus moves to the selected outline row.
    */
   function selectPredecessor(id: string) {
-    if (!project || !findItem(project, id)) return;
+    if (!project) return;
+    const target = findItem(project, id);
+    if (!target) return;
     if (filtering) {
       labelFilter = undefined;
       personFilterIds = [];
@@ -393,8 +418,17 @@
       sprintIssuesError = '';
       searchQuery = '';
     }
+    if (hideCompleted && isItemCompleted(target)) {
+      hideCompleted = false;
+      writePreference(HIDE_COMPLETED_KEY, 'false');
+    }
     setExpanded(expandAncestorPath(project, expanded, id));
     select(id);
+  }
+  async function setHideCompleted(next: boolean) {
+    hideCompleted = next;
+    writePreference(HIDE_COMPLETED_KEY, String(next));
+    await reconcileFilteredSelection();
   }
   async function reconcileFilteredSelection(restoreFocus = false) {
     await tick();
@@ -540,7 +574,8 @@
         includeCollapsedMatches,
         labelFilter,
         personFilterIds,
-        sprintIssueKeys
+        sprintIssueKeys,
+        hideCompleted
       ).rows;
       if (!nextRows.some((entry) => entry.item.id === nextSelection)) {
         nextSelection = nextRows.find((entry) => entry.item.id === selectedId)?.item.id ?? nextRows[0]?.item.id;
@@ -964,11 +999,11 @@
       } else if (expanded.has(row.item.id)) toggleExpanded(row.item.id);
       else select(row.parentId);
     } else if (unmodified && (key === 'l' || key === 'ArrowRight') && row) {
+      const firstVisibleChild = visible[index + 1]?.depth > row.depth ? visible[index + 1] : undefined;
       if (filtering) {
-        const child = visible[index + 1];
-        if (child && child.depth > row.depth) select(child.item.id);
+        if (firstVisibleChild) select(firstVisibleChild.item.id);
       } else if (row.item.children.length && !expanded.has(row.item.id)) toggleExpanded(row.item.id);
-      else if (row.item.children[0]) select(row.item.children[0].id);
+      else if (firstVisibleChild) select(firstVisibleChild.item.id);
     } else if (unmodified && key === ' ' && searchQuery.trim() && selectedId && matchingIds.has(selectedId))
       toggleCheckedMatch(selectedId);
     else if (unmodified && (key === 'e' || key === 'Enter') && selectedId) openEditor('edit');
@@ -1003,10 +1038,15 @@
   function jumpToPlanItem(itemId: string) {
     workspace = 'plan';
     if (!project) return;
+    const target = findItem(project, itemId);
     labelFilter = undefined;
     personFilterIds = [];
     selectedSprintId = undefined;
     searchQuery = '';
+    if (hideCompleted && target && isItemCompleted(target)) {
+      hideCompleted = false;
+      writePreference(HIDE_COMPLETED_KEY, 'false');
+    }
     setExpanded(expandAncestorPath(project, expanded, itemId));
     select(itemId);
   }
@@ -1131,6 +1171,7 @@
             <ListTree class="size-4 text-muted-foreground" aria-hidden="true" />Plan
           </div>
           <Chip>{visible.length} visible</Chip>
+          {#if hiddenCompletedCount > 0}<Chip>{hiddenCompletedCount} completed hidden</Chip>{/if}
           {#if schedule?.projectFinish}<Chip tone="success">Finish {schedule.projectFinish}</Chip>{/if}
           {#if errorCount}<Chip tone="danger">{errorCount} scheduling error(s)</Chip>{/if}
 
@@ -1308,6 +1349,15 @@
             />
             Include collapsed rows
           </label>
+          <label class="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={hideCompleted}
+              onchange={(event) => void setHideCompleted(event.currentTarget.checked)}
+              class="size-3.5 accent-primary"
+            />
+            Hide completed
+          </label>
           {#if searchQuery}
             <Button size="sm" variant="ghost" onclick={() => void clearSearch()}>Clear search</Button>
           {/if}
@@ -1382,11 +1432,29 @@
               onSelect={select}
             />
           </section>
+        {:else if hideCompleted && !filtering && project.items.length}
+          <section class={cn(panelClass, 'flex flex-col items-center justify-center gap-3 px-6 py-16 text-center')}>
+            <CircleCheck class="size-5 text-muted-foreground" aria-hidden="true" />
+            <div>
+              <h2 class="text-base font-semibold tracking-tight">All work items are completed</h2>
+              <p class="mt-1 text-sm text-muted-foreground">
+                Completed items are currently hidden from the outline and Gantt timeline.
+              </p>
+            </div>
+            <Button size="sm" onclick={() => void setHideCompleted(false)}>Show completed items</Button>
+          </section>
         {:else if filtering && project.items.length}
           <section class={cn(panelClass, 'flex flex-col items-center justify-center gap-2 px-6 py-16 text-center')}>
             <Search class="size-5 text-muted-foreground" aria-hidden="true" />
             <h2 class="text-base font-semibold tracking-tight">No matching work items</h2>
-            <p class="text-sm text-muted-foreground">Try another title, label, or include collapsed rows.</p>
+            <p class="text-sm text-muted-foreground">
+              Try another title, label, include collapsed rows{hideCompleted ? ', or show completed items' : ''}.
+            </p>
+            {#if hideCompleted}
+              <Button size="sm" variant="ghost" onclick={() => void setHideCompleted(false)}
+                >Show completed items</Button
+              >
+            {/if}
           </section>
         {:else if readOnly}
           <section class={cn(panelClass, 'px-6 py-16 text-center')}>

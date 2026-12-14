@@ -6,6 +6,7 @@ import {
   editPerson,
   filterVisibleItems,
   indentItem,
+  isItemCompleted,
   itemAssignees,
   insertChild,
   itemEffortDays,
@@ -321,6 +322,74 @@ describe('WBS contract and operations', () => {
         Array.from({ length: 21 }, (_, index) => `label-${index}`)
       ).ok
     ).toBe(false);
+  });
+
+  it('hides completed leaves and fully completed subtrees while preserving expand state and WBS numbers', () => {
+    const original = project();
+    const parentId = original.items[0].id;
+    // Mark all existing children of group 1 as 100% done; add a zero-day incomplete milestone and mark item 2 as 100% done.
+    original.items[0].children.forEach((child) => {
+      child.percentComplete = 100;
+    });
+    const added = insertChild(original, parentId, {
+      ...newItem('Review'),
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      durationDays: 0
+    });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    const work = added.value;
+    work.items[1].percentComplete = 100;
+    const milestoneIndex = work.items[0].children.length - 1;
+    const milestoneNumber = `1.${milestoneIndex + 1}`;
+
+    // Group 1 has 100% tasks plus a 0% zero-day milestone, so group 1 is NOT completed.
+    expect(isItemCompleted(work.items[0].children[0])).toBe(true);
+    expect(isItemCompleted(work.items[0].children[milestoneIndex])).toBe(false);
+    expect(isItemCompleted(work.items[0])).toBe(false);
+    expect(isItemCompleted(work.items[1])).toBe(true);
+
+    // Collapsed: only group 1 is visible (item 2 is hidden because it's done; group 1 stays collapsed).
+    expect(
+      filterVisibleItems(work, new Set(), '', false, undefined, undefined, undefined, true).rows.map(
+        ({ number }) => number
+      )
+    ).toEqual(['1']);
+
+    // Expanded: group 1 and its incomplete milestone keep canonical WBS numbering; completed siblings and item 2 stay hidden.
+    expect(
+      filterVisibleItems(work, new Set([parentId]), '', false, undefined, undefined, undefined, true).rows.map(
+        ({ number }) => number
+      )
+    ).toEqual(['1', milestoneNumber]);
+
+    // Composes with search and label filters and excludes hidden completed items from matchingIds.
+    work.items[0].children[0].labels = ['release'];
+    work.items[0].children[milestoneIndex].labels = ['release'];
+    expect(
+      filterVisibleItems(work, new Set([parentId]), '', false, 'release', undefined, undefined, true).rows.map(
+        ({ number }) => number
+      )
+    ).toEqual(['1', milestoneNumber]);
+    const searchCompleted = filterVisibleItems(
+      work,
+      new Set([parentId]),
+      'require',
+      true,
+      undefined,
+      undefined,
+      undefined,
+      true
+    );
+    expect(searchCompleted.rows).toEqual([]);
+    expect(searchCompleted.matchingIds.size).toBe(0);
+
+    // Once the milestone is also 100% done, the entire group 1 subtree is hidden.
+    work.items[0].children[milestoneIndex].percentComplete = 100;
+    expect(isItemCompleted(work.items[0])).toBe(true);
+    expect(
+      filterVisibleItems(work, new Set([parentId]), '', false, undefined, undefined, undefined, true).rows
+    ).toEqual([]);
   });
 
   it('rejects surviving incoming references but removes dependencies owned by a deleted subtree', () => {

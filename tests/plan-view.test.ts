@@ -176,6 +176,50 @@ describe('read-only shared plan viewer', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('toggles hiding completed items in the outline and Gantt timeline, persists preference, and reveals completed predecessors', async () => {
+    const input = structuredClone(project);
+    // Mark 1.1 Research as 100% done so group 1 (Design) is fully completed while 2 (Implementation) is 50%.
+    input.items[0].children[0].percentComplete = 100;
+    const { fetchMock } = renderViewer(input);
+
+    const ganttSvg = () => screen.getByTestId('gantt').querySelector('svg');
+    expect(ganttSvg()?.getAttribute('data-row-count')).toBe('2');
+    expect(screen.getByText('Design')).toBeTruthy();
+    expect(screen.getByText('Implementation')).toBeTruthy();
+
+    const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Hide completed' });
+    expect(toggle.checked).toBe(false);
+
+    await fireEvent.click(toggle);
+    await waitFor(() => expect(screen.queryByText('Design')).toBeNull());
+    expect(screen.getByText('Implementation')).toBeTruthy();
+    expect(screen.getByText('1 visible')).toBeTruthy();
+    expect(screen.getByText('1 completed hidden')).toBeTruthy();
+    expect(ganttSvg()?.getAttribute('data-row-count')).toBe('1');
+    expect(localStorage.getItem('enzyme-hide-completed')).toBe('true');
+
+    // Clicking a completed predecessor automatically unhides completed items so navigation succeeds.
+    await screen.findByRole('heading', { name: 'Plan: Implementation' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Select predecessor 1.1 Research in outline' }));
+    await waitFor(() => expect(row('Research').getAttribute('aria-selected')).toBe('true'));
+    expect(toggle.checked).toBe(false);
+    expect(localStorage.getItem('enzyme-hide-completed')).toBe('false');
+
+    // Shows a dedicated empty state with a recovery action when every item is completed and hidden.
+    cleanup();
+    const allDone = structuredClone(input);
+    allDone.items[1].percentComplete = 100;
+    localStorage.setItem('enzyme-hide-completed', 'true');
+    render(PlanView, {
+      data: { ok: true, project: allDone, revision: 'snapshot-1', projects: [], selectedProject: 'plan.json' }
+    });
+    await screen.findByText('All work items are completed');
+    await fireEvent.click(screen.getByRole('button', { name: 'Show completed items' }));
+    await screen.findByText('Design');
+    expect(screen.getByText('Implementation')).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('renders an empty snapshot without a create action', () => {
     const empty = structuredClone(project);
     empty.items = [];

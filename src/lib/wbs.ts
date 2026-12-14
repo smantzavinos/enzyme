@@ -165,6 +165,16 @@ export function itemStatus(item: WbsItem): WorkItemStatus {
   return 'not-started';
 }
 
+/**
+ * Return true when a leaf is 100% done, or every leaf in a group's subtree is
+ * 100% done. A group with an incomplete zero-day milestone stays open even if
+ * its effort-weighted progress rounds to 100%.
+ */
+export function isItemCompleted(item: WbsItem): boolean {
+  if (!item.children.length) return itemStatus(item) === 'done';
+  return item.children.every(isItemCompleted);
+}
+
 export function visibleItems(project: WbsProject, expanded: Set<string>): VisibleItem[] {
   const output: VisibleItem[] = [];
   const walk = (items: WbsItem[], depth: number, prefix: string, parentId?: string) =>
@@ -238,13 +248,15 @@ function visibleItemsMatchingFilters(
   project: WbsProject,
   label?: string,
   assigneeIds?: string[],
-  sprintIssueKeys?: string[]
+  sprintIssueKeys?: string[],
+  hideCompleted = false
 ): VisibleItem[] {
   const labelFilterKey = label ? labelKey(label) : undefined;
   const assigneeFilter = assigneeIds?.length ? new Set(assigneeIds) : undefined;
   const sprintFilter = sprintIssueKeys ? new Set(sprintIssueKeys) : undefined;
   const included = new Set<string>();
   const mark = (item: WbsItem): boolean => {
+    if (hideCompleted && isItemCompleted(item)) return false;
     let descendantMatch = false;
     item.children.forEach((child) => {
       if (mark(child)) descendantMatch = true;
@@ -267,6 +279,19 @@ function visibleItemsMatchingFilters(
   return output;
 }
 
+function visibleIncompleteItems(project: WbsProject, expanded: Set<string>): VisibleItem[] {
+  const output: VisibleItem[] = [];
+  const walk = (items: WbsItem[], depth: number, prefix: string, parentId?: string) =>
+    items.forEach((item, index) => {
+      const number = `${prefix}${index + 1}`;
+      if (isItemCompleted(item)) return;
+      output.push({ item, parentId, number, depth });
+      if (expanded.has(item.id)) walk(item.children, depth + 1, `${number}.`, item.id);
+    });
+  walk(project.items, 1, '');
+  return output;
+}
+
 export function filterVisibleItems(
   project: WbsProject,
   expanded: Set<string>,
@@ -274,17 +299,17 @@ export function filterVisibleItems(
   includeCollapsed: boolean,
   label?: string,
   assigneeIds?: string[],
-  sprintIssueKeys?: string[]
+  sprintIssueKeys?: string[],
+  hideCompleted = false
 ): FilteredItems {
   const queryKey = query.trim().toLowerCase();
   if (!queryKey) {
     const hasFilters = Boolean(label) || Boolean(assigneeIds?.length) || sprintIssueKeys !== undefined;
-    return {
-      rows: hasFilters
-        ? visibleItemsMatchingFilters(project, label, assigneeIds, sprintIssueKeys)
-        : visibleItems(project, expanded),
-      matchingIds: new Set<string>()
-    };
+    let rows: VisibleItem[];
+    if (hasFilters) rows = visibleItemsMatchingFilters(project, label, assigneeIds, sprintIssueKeys, hideCompleted);
+    else if (hideCompleted) rows = visibleIncompleteItems(project, expanded);
+    else rows = visibleItems(project, expanded);
+    return { rows, matchingIds: new Set<string>() };
   }
 
   const labelFilterKey = label ? labelKey(label) : undefined;
@@ -293,7 +318,7 @@ export function filterVisibleItems(
   const included = new Set<string>();
   const matchingIds = new Set<string>();
   const mark = (item: WbsItem, ancestors: string[], reachable: boolean): void => {
-    if (!reachable) return;
+    if (!reachable || (hideCompleted && isItemCompleted(item))) return;
     const matchesTitle = item.title.toLowerCase().includes(queryKey);
     if (matchesTitle && itemMatchesOutlineFilters(item, labelFilterKey, assigneeFilter, sprintFilter)) {
       matchingIds.add(item.id);
