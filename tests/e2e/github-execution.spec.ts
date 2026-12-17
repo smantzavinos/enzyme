@@ -408,6 +408,18 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   await expect(ready.getByText('Ready', { exact: true })).toBeVisible();
   await expect(ready).toContainText('outside the configured team repositories');
   await expect(drawer.getByRole('button', { name: '/devbot review' })).toHaveCount(1);
+  await ready.getByRole('button', { name: /CI failing/ }).hover();
+  const checks = page.getByRole('dialog', { name: 'Checks for acme/ui-web#88' });
+  await expect(checks).toBeVisible();
+  await expect(checks.getByRole('listitem').first()).toContainText(/unit-tests\s*Failed/);
+  await expect(checks.getByRole('listitem').filter({ hasText: 'build' })).toContainText('Passed');
+  await page.keyboard.press('Escape');
+  await expect(checks).toHaveCount(0);
+  await draft.getByRole('button', { name: /CI pending/ }).press('Enter');
+  const pending = page.getByRole('dialog', { name: 'Checks for acme/billing-svc#19' });
+  await expect(pending.getByRole('listitem')).toContainText('In progress');
+  await page.keyboard.press('Escape');
+  await expect(pending).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(drawer).toHaveCount(0);
 });

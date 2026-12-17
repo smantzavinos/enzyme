@@ -357,6 +357,19 @@ function prNodeId(pr: MockPrRecord): string {
   return pr.nodeId ?? `PR_${pr.repo.replace(/[^a-zA-Z0-9]/g, '_')}_${pr.number}`;
 }
 
+function checkPage(checks: MockPrCheckContext[], start = 0) {
+  const end = start + 100;
+  return {
+    pageInfo: { hasNextPage: checks.length > end, endCursor: `check:${end}` },
+    nodes: checks.slice(start, end).map((ctx) => ({
+      __typename: 'CheckRun',
+      name: ctx.name,
+      status: ctx.status ?? 'COMPLETED',
+      conclusion: ctx.conclusion ?? null
+    }))
+  };
+}
+
 function formatPrGraphql(pr: MockPrRecord) {
   const unresolvedCount = pr.unresolvedThreadCount ?? 0;
   return {
@@ -401,20 +414,10 @@ function formatPrGraphql(pr: MockPrRecord) {
           ? [
               {
                 commit: {
+                  id: `commit:${prNodeId(pr)}`,
                   statusCheckRollup: {
                     state: pr.checkState ?? 'SUCCESS',
-                    ...(pr.checkContexts
-                      ? {
-                          contexts: {
-                            nodes: pr.checkContexts.map((ctx) => ({
-                              __typename: 'CheckRun',
-                              name: ctx.name,
-                              status: ctx.status ?? 'COMPLETED',
-                              conclusion: ctx.conclusion ?? null
-                            }))
-                          }
-                        }
-                      : {})
+                    ...(pr.checkContexts ? { contexts: checkPage(pr.checkContexts) } : {})
                   }
                 }
               }
@@ -683,6 +686,16 @@ function handleRequest(
         .filter((issue): issue is MockIssueRecord => Boolean(issue))
         .map((issue) => formatIssueGraphql(state, issue));
       return { status: 200, json: { data: { nodes } } };
+    }
+
+    if (query.includes('PullRequestChecks')) {
+      const pr = state.issues.flatMap((i) => i.pullRequests).find((p) => `commit:${prNodeId(p)}` === vars.commitId);
+      const start = Number(strVar(vars.after).split(':')[1]);
+      if (!pr?.checkContexts || !start) return { status: 200, json: { data: { node: null } } };
+      return {
+        status: 200,
+        json: { data: { node: { statusCheckRollup: { contexts: checkPage(pr.checkContexts, start) } } } }
+      };
     }
 
     if (query.includes('HydratePullRequests')) {

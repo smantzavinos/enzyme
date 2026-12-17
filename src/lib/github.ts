@@ -116,6 +116,12 @@ export interface GitHubPrReviewEntry {
   submittedAt?: string;
 }
 
+export interface GitHubPrCheck {
+  name: string;
+  result: 'passing' | 'failing' | 'pending' | 'skipped' | 'neutral';
+  detail: string;
+}
+
 export interface GitHubPrCheckSummary {
   total: number;
   passing: number;
@@ -138,6 +144,8 @@ export interface GitHubLinkedPullRequest {
   requestedTeams?: string[];
   reviews?: GitHubPrReviewEntry[];
   checkSummary?: GitHubPrCheckSummary;
+  checks?: GitHubPrCheck[];
+  checksIncomplete?: boolean;
   mergeable?: GitHubPrMergeableState;
   mergeStateStatus?: GitHubPrMergeStatus;
   unresolvedThreadCount?: number;
@@ -636,6 +644,24 @@ function parsePr(value: unknown): GitHubLinkedPullRequest | undefined {
       ? obj.requestedTeams
       : undefined;
   const checkSummary = parsePrCheckSummary(obj.checkSummary);
+  const checks: GitHubPrCheck[] = [];
+  if (obj.checks !== undefined) {
+    if (!Array.isArray(obj.checks)) return undefined;
+    for (const value of obj.checks) {
+      const check = record(value);
+      if (!check || typeof check.name !== 'string' || typeof check.detail !== 'string') return undefined;
+      const { result } = check;
+      if (
+        result !== 'passing' &&
+        result !== 'failing' &&
+        result !== 'pending' &&
+        result !== 'neutral' &&
+        result !== 'skipped'
+      )
+        return undefined;
+      checks.push({ name: check.name, detail: check.detail, result });
+    }
+  }
   const mergeable = parsePrMergeableState(obj.mergeable);
   const mergeStateStatus = parsePrMergeStatus(obj.mergeStateStatus);
 
@@ -653,6 +679,8 @@ function parsePr(value: unknown): GitHubLinkedPullRequest | undefined {
     ...(requestedTeams && requestedTeams.length > 0 ? { requestedTeams } : {}),
     ...(reviews && reviews.length > 0 ? { reviews } : {}),
     ...(checkSummary ? { checkSummary } : {}),
+    ...(checks.length ? { checks } : {}),
+    ...(obj.checksIncomplete === true ? { checksIncomplete: true } : {}),
     ...(mergeable ? { mergeable } : {}),
     ...(mergeStateStatus ? { mergeStateStatus } : {}),
     ...(typeof obj.unresolvedThreadCount === 'number' && obj.unresolvedThreadCount >= 0

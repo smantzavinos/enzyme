@@ -2,6 +2,7 @@
   /* eslint-disable svelte/no-navigation-without-resolve -- Links target external GitHub issues and PRs. */
   import { Dialog } from 'bits-ui';
   import { ExternalLink, X } from '@lucide/svelte';
+  import PrChecks from './PrChecks.svelte';
   import PrState from './PrState.svelte';
   import {
     allowed,
@@ -99,10 +100,9 @@
               <ExternalLink class="ml-0.5 inline size-3 text-muted-foreground" />
             </a>
             <div class="flex flex-wrap items-center gap-2">
-              <Chip tone={p.checkState === 'passing' ? 'success' : p.checkState === 'failing' ? 'danger' : 'neutral'}
-                >CI {p.checkState}</Chip
-              ><Chip>{p.reviewState}</Chip>{#if x.pausedPrs.includes(key)}<Chip tone="warning">fix-bot:paused</Chip
-                >{/if}
+              <PrChecks pr={p} />
+              {#if p.reviewState !== 'none'}<Chip>{p.reviewState.replaceAll('-', ' ')}</Chip
+                >{/if}{#if x.pausedPrs.includes(key)}<Chip tone="warning">fix-bot:paused</Chip>{/if}
             </div>
             {#if restriction}
               <p class="text-[11px] text-muted-foreground">Devbot unavailable · {restriction}</p>

@@ -2,7 +2,6 @@
   /* eslint-disable svelte/no-navigation-without-resolve -- GitHub URLs are validated external links, not app routes. */
   import {
     AlertTriangle,
-    CheckCircle2,
     Clock,
     ExternalLink,
     GitPullRequest,
@@ -12,9 +11,9 @@
     RefreshCw,
     Users,
     X,
-    XCircle,
     Zap
   } from '@lucide/svelte';
+  import PrChecks from './PrChecks.svelte';
   import PrState from './PrState.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Chip from '$lib/components/ui/Chip.svelte';
@@ -29,7 +28,6 @@
   import {
     buildIssuePrReadiness,
     formatPrRelativeAge,
-    type PrReadinessModel,
     type PrReadinessTone,
     type PrReviewerChip,
     type PrReviewerStatus
@@ -156,19 +154,6 @@
     commented: '·'
   };
 
-  function ciToneClass(pr: PrReadinessModel['pr']): string {
-    if (pr.checkState === 'failing' || (pr.checkSummary?.failing ?? 0) > 0) {
-      return 'bg-destructive-soft text-destructive';
-    }
-    if (pr.checkState === 'passing' || (pr.checkSummary && pr.checkSummary.pending === 0)) {
-      return 'bg-success-soft text-success';
-    }
-    if (pr.checkState === 'pending' || (pr.checkSummary?.pending ?? 0) > 0) {
-      return 'bg-info-soft text-info';
-    }
-    return 'bg-surface-muted text-muted-foreground';
-  }
-
   const activeIssue = $derived(detailedIssue ?? issue);
   const activePullRequests = $derived(pullRequests ?? issue.pullRequests);
   const prSummary = $derived(buildIssuePrReadiness(activePullRequests, peopleByHandle));
@@ -181,7 +166,7 @@
   aria-label={`Issue sidebar for ${issue.key}`}
   tabindex="-1"
   onkeydown={(event) => {
-    if (event.key === 'Escape') onClose();
+    if (event.key === 'Escape' && !event.defaultPrevented) onClose();
   }}
 >
   <div class="flex h-full w-full max-w-xl flex-col border-l border-border bg-surface shadow-xl">
@@ -361,21 +346,7 @@
                       </span>
 
                       {#if item.ciLabel}
-                        <span
-                          class={cn(
-                            'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium',
-                            ciToneClass(item.pr)
-                          )}
-                        >
-                          {#if item.pr.checkState === 'failing' || (item.pr.checkSummary?.failing ?? 0) > 0}
-                            <XCircle class="size-3 shrink-0" aria-hidden="true" />
-                          {:else if item.pr.checkState === 'passing' || (item.pr.checkSummary && item.pr.checkSummary.pending === 0)}
-                            <CheckCircle2 class="size-3 shrink-0" aria-hidden="true" />
-                          {:else}
-                            <Loader2 class="size-3 shrink-0 animate-spin" aria-hidden="true" />
-                          {/if}
-                          <span>{item.ciLabel}</span>
-                        </span>
+                        <PrChecks pr={item.pr} label={item.ciLabel} />
                       {/if}
 
                       {#if item.hasConflicts && item.verdict !== 'conflicts'}

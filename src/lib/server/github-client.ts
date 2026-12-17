@@ -6,6 +6,7 @@ import {
   type GitHubIssueReference,
   type GitHubLinkedPullRequest,
   type GitHubPrCheckState,
+  type GitHubPrCheck,
   type GitHubPrCheckSummary,
   type GitHubPrMergeableState,
   type GitHubPrMergeStatus,
@@ -197,65 +198,44 @@ function mapMergeStatus(value: string | undefined): GitHubPrMergeStatus | undefi
   return undefined;
 }
 
-function parseCheckSummary(rollup: Record<string, unknown> | undefined): GitHubPrCheckSummary | undefined {
-  const contexts = record(rollup?.contexts);
-  const nodes = asArray(contexts?.nodes);
-  if (nodes.length === 0) return undefined;
-  let total = 0;
-  let passing = 0;
-  let failing = 0;
-  let pending = 0;
-  const failingNames: string[] = [];
-
-  for (const rawNode of nodes) {
-    const ctx = record(rawNode);
-    if (!ctx) continue;
-    const typename = str(ctx.__typename);
-    if (typename === 'CheckRun' || (typeof ctx.status === 'string' && typeof ctx.name === 'string')) {
-      total += 1;
-      const runStatus = (str(ctx.status) ?? '').toUpperCase();
-      const conclusion = (str(ctx.conclusion) ?? '').toUpperCase();
-      const name = str(ctx.name) ?? 'check';
-      if (runStatus !== 'COMPLETED') {
-        pending += 1;
-      } else if (conclusion === 'SUCCESS' || conclusion === 'NEUTRAL' || conclusion === 'SKIPPED') {
-        passing += 1;
-      } else if (
-        conclusion === 'FAILURE' ||
-        conclusion === 'TIMED_OUT' ||
-        conclusion === 'CANCELLED' ||
-        conclusion === 'ACTION_REQUIRED' ||
-        conclusion === 'STARTUP_FAILURE' ||
-        conclusion === 'STALE'
-      ) {
-        failing += 1;
-        if (!failingNames.includes(name)) failingNames.push(name);
-      } else {
-        pending += 1;
-      }
-    } else if (typename === 'StatusContext' || (typeof ctx.context === 'string' && typeof ctx.state === 'string')) {
-      total += 1;
-      const ctxState = (str(ctx.state) ?? '').toUpperCase();
-      const name = str(ctx.context) ?? 'status';
-      if (ctxState === 'SUCCESS') {
-        passing += 1;
-      } else if (ctxState === 'FAILURE' || ctxState === 'ERROR') {
-        failing += 1;
-        if (!failingNames.includes(name)) failingNames.push(name);
-      } else {
-        pending += 1;
-      }
-    }
+function parseChecks(contexts: Record<string, unknown> | undefined): GitHubPrCheck[] {
+  const checks: GitHubPrCheck[] = [];
+  for (const entry of asArray(contexts?.nodes)) {
+    const node = record(entry);
+    if (!node) continue;
+    const name = str(node.name) ?? str(node.context);
+    const status = str(node.status)?.toUpperCase();
+    const state =
+      (status === 'COMPLETED' ? str(node.conclusion) : (status ?? str(node.state)))?.toUpperCase() ?? 'PENDING';
+    if (!name) continue;
+    let result: GitHubPrCheck['result'] = 'pending';
+    if (state === 'SUCCESS') result = 'passing';
+    else if (state === 'SKIPPED') result = 'skipped';
+    else if (state === 'NEUTRAL') result = 'neutral';
+    else if (
+      ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'].includes(state)
+    )
+      result = 'failing';
+    checks.push({ name, result, detail: state.toLowerCase().replaceAll('_', ' ') });
   }
+  return checks;
+}
 
-  if (total === 0) return undefined;
+function summarizeChecks(checks: GitHubPrCheck[]): GitHubPrCheckSummary {
+  const failed = checks.filter((c) => c.result === 'failing');
+  const pending = checks.filter((c) => c.result === 'pending').length;
+  // As in GitHub's rollup, skipped and neutral runs don't block a successful check suite.
   return {
-    total,
-    passing,
-    failing,
+    total: checks.length,
+    passing: checks.length - failed.length - pending,
+    failing: failed.length,
     pending,
-    ...(failingNames.length > 0 ? { failingNames } : {})
+    ...(failed.length ? { failingNames: [...new Set(failed.map((c) => c.name))] } : {})
   };
+}
+
+function headCommit(pr: Record<string, unknown>) {
+  return record(record(asArray(record(pr.commits)?.nodes)[0])?.commit);
 }
 
 function parseGraphqlPr(node: unknown): GitHubLinkedPullRequest | undefined {
@@ -273,13 +253,12 @@ function parseGraphqlPr(node: unknown): GitHubLinkedPullRequest | undefined {
   const isDraft = obj.isDraft === true;
   const state = mapPrState(str(obj.state), isDraft);
 
-  const commitsObj = record(obj.commits);
-  const commitNodes = asArray(commitsObj?.nodes);
-  const lastCommit = record(commitNodes[0]);
-  const commitDetail = record(lastCommit?.commit);
+  const commitDetail = headCommit(obj);
   const rollup = record(commitDetail?.statusCheckRollup);
   const checkState = mapCheckState(str(rollup?.state));
-  const checkSummary = parseCheckSummary(rollup);
+  const contexts = record(rollup?.contexts);
+  const checks = parseChecks(contexts);
+  const checksIncomplete = record(contexts?.pageInfo)?.hasNextPage === true;
   const reviewState = mapReviewState(str(obj.reviewDecision));
 
   const requestsObj = record(obj.reviewRequests);
@@ -342,7 +321,8 @@ function parseGraphqlPr(node: unknown): GitHubLinkedPullRequest | undefined {
     requestedReviewers,
     ...(requestedTeams.length > 0 ? { requestedTeams } : {}),
     ...(reviews.length > 0 ? { reviews } : {}),
-    ...(checkSummary ? { checkSummary } : {}),
+    ...(checks.length ? { checks } : {}),
+    ...(checksIncomplete ? { checksIncomplete: true } : checks.length ? { checkSummary: summarizeChecks(checks) } : {}),
     ...(mergeable ? { mergeable } : {}),
     ...(mergeStateStatus ? { mergeStateStatus } : {}),
     ...(unresolvedThreadCount !== undefined ? { unresolvedThreadCount } : {}),
@@ -550,6 +530,15 @@ const PR_DETAIL_FRAGMENT = `
   }
 `;
 
+const CHECK_CONTEXTS = `
+  pageInfo { hasNextPage endCursor }
+  nodes {
+    __typename
+    ... on CheckRun { name status conclusion }
+    ... on StatusContext { context state }
+  }
+`;
+
 const PR_READINESS_FRAGMENT = `
   id
   number
@@ -590,15 +579,10 @@ const PR_READINESS_FRAGMENT = `
   commits(last: 1) {
     nodes {
       commit {
+        id
         statusCheckRollup {
           state
-          contexts(first: 25) {
-            nodes {
-              __typename
-              ... on CheckRun { name status conclusion }
-              ... on StatusContext { context state }
-            }
-          }
+          contexts(first: 100) { ${CHECK_CONTEXTS} }
         }
       }
     }
@@ -1421,14 +1405,41 @@ export class GitHubClient {
       return asArray(data.nodes);
     });
 
-    const hydrated: GitHubLinkedPullRequest[] = [];
-    for (const nodes of batchResults) {
-      for (const node of nodes) {
-        const parsed = parseGraphqlPr(node);
-        if (parsed) hydrated.push(parsed);
+    const hydrated = await mapConcurrent(batchResults.flat(), 3, async (node) => {
+      const pr = parseGraphqlPr(node);
+      if (!pr?.checksIncomplete) return pr;
+      const commit = headCommit(record(node) ?? {});
+      const commitId = str(commit?.id);
+      if (!commitId) return pr;
+      // Page by immutable commit, not PR: a push during pagination must not mix two runs.
+      let page = record(record(record(commit?.statusCheckRollup)?.contexts)?.pageInfo);
+      const seen = new Set<string>();
+      const checks = pr.checks ?? [];
+      while (page?.hasNextPage === true) {
+        const after = str(page.endCursor);
+        if (!after || seen.has(after)) return pr;
+        seen.add(after);
+        try {
+          const data = await this.graphql(
+            `query PullRequestChecks($commitId: ID!, $after: String!) {
+            node(id:$commitId) { ... on Commit { statusCheckRollup { contexts(first:100, after:$after) { ${CHECK_CONTEXTS} } } } }
+          }`,
+            { commitId, after }
+          );
+          const contexts = record(record(record(data.node)?.statusCheckRollup)?.contexts);
+          page = record(contexts?.pageInfo);
+          if (!page || !Array.isArray(contexts?.nodes)) return pr;
+          checks.push(...parseChecks(contexts));
+        } catch (error) {
+          // A secondary page failure must not break the entire execution snapshot.
+          if (error instanceof GitHubClientError) return pr;
+          throw error;
+        }
       }
-    }
-    return hydrated;
+      delete pr.checksIncomplete;
+      return { ...pr, checks, checkSummary: summarizeChecks(checks) };
+    });
+    return hydrated.filter((pr): pr is GitHubLinkedPullRequest => pr !== undefined);
   }
 
   async listProjectItems(

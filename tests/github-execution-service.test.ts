@@ -654,6 +654,24 @@ describe('GitHub Slice 2 services (UC-4 to UC-6)', () => {
     expect(state.requestLog.filter((e) => e.operation === 'ListProjectItemsMetadata')).toHaveLength(1);
   });
 
+  it('keeps checks beyond the first page, including duplicate job names and non-blocking outcomes', async () => {
+    const pr = state.issues[0].pullRequests[1];
+    pr.checkContexts = Array.from({ length: 100 }, (_, i) => ({ name: `matrix-${i}`, conclusion: 'SUCCESS' }));
+    pr.checkContexts.push(
+      { name: 'matrix-0', conclusion: 'FAILURE' },
+      { name: 'coverage', conclusion: 'SKIPPED' },
+      { name: 'smoke', status: 'QUEUED' }
+    );
+    const board = parseBoard(await loadBacklog('plan.json', deps()));
+    const result = board.cards[0].pullRequests.find((p) => p.number === 88);
+    expect(result?.checkSummary).toMatchObject({ total: 103, failing: 1, pending: 1 });
+    expect(result?.checks?.slice(100)).toEqual([
+      { name: 'matrix-0', result: 'failing', detail: 'failure' },
+      { name: 'coverage', result: 'skipped', detail: 'skipped' },
+      { name: 'smoke', result: 'pending', detail: 'queued' }
+    ]);
+  });
+
   it('batch-hydrates rich PR merge-readiness fields once and serves them from per-PR cache across views', async () => {
     const cache = createGitHubReadCache();
     state.requestLog = [];
