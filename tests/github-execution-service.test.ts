@@ -124,6 +124,47 @@ function deps(): GitHubServiceDependencies {
 }
 
 describe('Spine backlog', () => {
+  it('allows explicit assistance on a referenced PR without claiming it and rechecks the live link and pause label', async () => {
+    const issue = state.issues[0];
+    const reference = {
+      ...issue.pullRequests[1],
+      repo: issue.repo,
+      url: `https://github.com/${issue.repo}/pull/88`,
+      referenceOnly: true
+    };
+    issue.pullRequests = [reference];
+    const { cards, revision } = parseBoard(await loadBacklog('plan.json', deps()));
+    const card = cards[0];
+    expect(card.closingPrs).toEqual([]);
+    const request = { id: card.id, stamp: card.stamp, revision, value: 'acme/platform#88' };
+    const run = (action: string) => changeBacklog('plan.json', { ...request, action }, deps());
+    expect(await run('review')).toEqual({ ok: true });
+    expect(await run('fix')).toEqual({ ok: true });
+    reference.labels = ['fix-bot:paused'];
+    expect(await run('fix')).toMatchObject({ ok: false, error: { code: 'operation-rejected' } });
+    reference.labels = [];
+    reference.state = 'CLOSED';
+    expect(await run('review')).toMatchObject({ ok: false, error: { code: 'operation-rejected' } });
+    reference.state = 'OPEN';
+    issue.pullRequests = [];
+    expect(await run('review')).toMatchObject({ ok: false, error: { code: 'operation-rejected' } });
+    expect(reference.comments).toEqual(['/devbot review', '/devbot fix']);
+    expect(issue.comments).toBeUndefined();
+  });
+  it('denies manual assistance on a reference outside the tracking and team repositories', async () => {
+    const issue = state.issues[0];
+    const reference = issue.pullRequests[1];
+    reference.referenceOnly = true;
+    const { cards, revision } = parseBoard(await loadBacklog('plan.json', deps()));
+    expect(
+      await changeBacklog(
+        'plan.json',
+        { id: cards[0].id, stamp: cards[0].stamp, revision, action: 'fix', value: 'acme/ui-web#88' },
+        deps()
+      )
+    ).toMatchObject({ ok: false, error: { code: 'operation-rejected' } });
+    expect(reference.comments).toBeUndefined();
+  });
   it('posts a single gate-specific command without advancing the bot or accepting a stale repeat', async () => {
     const x = state.issues[0];
     x.fields = { Driver: 'Bot', 'Waiting for': '💬 answer' };

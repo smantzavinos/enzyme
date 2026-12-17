@@ -12,6 +12,7 @@ import {
   type Change
 } from '$lib/backlog';
 import {
+  formatGitHubIssueRef,
   normalizeGitHubRepo,
   normalizeGitHubHandle,
   type GitHubErrorBody,
@@ -32,11 +33,14 @@ function card(raw: RawGitHubProjectItem, config: ProjectGitHubConfig, now: numbe
   const stamp = createHash('sha256')
     .update(JSON.stringify([raw.updatedAt, raw.state, raw.projectItemId, raw.assignees, raw.title, raw.backlog]))
     .digest('hex');
-  const outOfScopePrs = raw.backlog.closingPrs.filter((key) => !inScope(key.split('#')[0], config));
+  const outOfScopePrs = raw.pullRequests.filter((pr) => !inScope(pr.repo, config)).map(formatGitHubIssueRef);
+  const labels = [...(raw.linkedPrLabels ?? [])];
   return {
     ...toOverlay(raw, config, ['Done', 'Canceled'], now),
     ...raw.backlog,
     outOfScopePrs,
+    pausedPrs: labels.filter(([, state]) => state === 'paused').map(([key]) => key),
+    verifiedPrs: labels.filter(([, state]) => state === 'enabled').map(([key]) => key),
     status: plain(raw.status),
     stamp
   };
@@ -200,8 +204,16 @@ export async function changeBacklog(file: string, input: unknown, deps: GitHubSe
       client.listProjectItemsMetadata(config.projectId, config.fixVersionFieldId, true)
     ]);
     const all = raw.map((i) => card(i, config, Date.now()));
-    const x = all.find((i) => i.id === request.id);
+    let x = all.find((i) => i.id === request.id);
     if (!x || x.stamp !== request.stamp) return conflict;
+    if (['review', 'fix', 'pause'].includes(request.action)) {
+      // Verify the live issue timeline and PR labels, not the PR key supplied by the browser.
+      const source = raw.find((i) => i.issueNodeId === request.id);
+      if (!source) return conflict;
+      const [fresh] = await client.hydrateProjectItems(config.projectId, [source]);
+      if (!fresh) return conflict;
+      x = card(fresh, config, Date.now());
+    }
     if (
       !allowed(x, request.action, request.value) ||
       (request.action === 'assign' &&

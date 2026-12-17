@@ -1,4 +1,5 @@
 import {
+  formatGitHubIssueRef,
   parseOverlay,
   parseGitHubProjectSchemaResponse,
   type ProjectGitHubConfig,
@@ -58,11 +59,14 @@ export interface BacklogMeta {
   recommendation: string;
   jira: string;
   fields: Record<string, string>;
+  /** Open closing PRs only: the scope of automatic takeover. */
   closingPrs: string[];
-  pausedPrs: string[];
+  closingLinks: string[];
 }
 export interface Card extends GitHubIssueOverlay, BacklogMeta {
   outOfScopePrs: string[];
+  pausedPrs: string[];
+  verifiedPrs: string[];
   stamp: string;
 }
 export interface Board {
@@ -113,7 +117,7 @@ function strings(v: unknown): v is string[] {
 function map(v: unknown): v is Record<string, string> {
   return object(v) && Object.values(v).every((s) => typeof s === 'string');
 }
-function metadata(v: unknown): v is BacklogMeta & Pick<Card, 'stamp' | 'outOfScopePrs'> {
+function metadata(v: unknown): v is BacklogMeta & Pick<Card, 'stamp' | 'outOfScopePrs' | 'pausedPrs' | 'verifiedPrs'> {
   return (
     object(v) &&
     ['id', 'parent', 'author', 'created', 'type', 'comment', 'commenter', 'recommendation', 'jira', 'stamp'].every(
@@ -123,6 +127,8 @@ function metadata(v: unknown): v is BacklogMeta & Pick<Card, 'stamp' | 'outOfSco
     typeof v.closedChildren === 'number' &&
     strings(v.labels) &&
     strings(v.closingPrs) &&
+    strings(v.closingLinks) &&
+    strings(v.verifiedPrs) &&
     strings(v.pausedPrs) &&
     strings(v.outOfScopePrs) &&
     map(v.fields)
@@ -231,14 +237,17 @@ export function fieldValue(x: Card, k: Field) {
 export function choices(fields: GitHubProjectField[], k: Field) {
   return fields.find((f) => f.name.toLowerCase() === k.toLowerCase())?.options?.map((o) => o.name) ?? [];
 }
-/** Only a closing reference gives a human owner permission to opt a PR into the bot pipeline. */
+/** Explicit assistance is per linked PR; it never grants automatic ownership. */
 export function devbotRestriction(x: Card, key: string): string {
   if (complete(x)) return 'The issue is already closed.';
   if (container(x)) return 'Devbot only works on leaf issues.';
   if (bot(x)) return 'The bot pipeline already manages this issue.';
-  if (!x.closingPrs.includes(key)) return 'This PR references the issue but is not linked to close it.';
+  const pr = x.pullRequests.find((p) => formatGitHubIssueRef(p) === key);
+  if (!pr) return 'This PR is not linked to the issue.';
+  if (pr.state === 'closed' || pr.state === 'merged') return `This PR is ${pr.state}.`;
   if (x.outOfScopePrs.includes(key)) return 'The PR repository is outside the configured team repositories.';
   if (x.pausedPrs.includes(key)) return 'Remove fix-bot:paused on GitHub to enable assistance.';
+  if (!x.verifiedPrs.includes(key)) return 'Could not verify the PR labels. Refresh before retrying.';
   return '';
 }
 

@@ -53,6 +53,8 @@ export class GitHubClientError extends Error {
 
 export interface RawGitHubProjectItem {
   backlog?: BacklogMeta;
+  /** Fresh label data for manual assistance; never used for takeover. */
+  linkedPrLabels?: Map<string, 'paused' | 'enabled' | 'unknown'>;
   projectItemId?: string;
   issueNodeId: string;
   ref: GitHubIssueReference;
@@ -615,7 +617,7 @@ const BACKLOG_FRAGMENT = `
   labels(first: 100) { nodes { name } }
   comments(last: 4) { nodes { author { login } body } }
   closedByPullRequestsReferences(first: 10) { nodes {
-    number state repository { nameWithOwner } labels(first: 50) { nodes { name } }
+    number state repository { nameWithOwner }
   } }
 `;
 function parseBacklog(issue: Record<string, unknown>, item: RawGitHubProjectItem, values: unknown[]): BacklogMeta {
@@ -630,14 +632,14 @@ function parseBacklog(issue: Record<string, unknown>, item: RawGitHubProjectItem
     if (name) fields[name] = str(v?.name) ?? str(v?.text) ?? String(num(v?.number) ?? '');
   }
   const closingPrs: string[] = [],
-    pausedPrs: string[] = [];
+    closingLinks: string[] = [];
   for (const p of nodes(issue.closedByPullRequestsReferences)) {
     const repo = normalizeGitHubRepo(str(record(p?.repository)?.nameWithOwner) ?? '');
     const number = num(p?.number);
-    if (repo && number && p?.state === 'OPEN') {
-      const key = `${repo}#${number}`;
-      closingPrs.push(key);
-      if (labels(p.labels).includes('fix-bot:paused')) pausedPrs.push(key);
+    if (repo && number) {
+      const key = formatGitHubIssueRef({ repo, number });
+      closingLinks.push(key);
+      if (p?.state === 'OPEN') closingPrs.push(key);
     }
   }
   const summary = record(issue.subIssuesSummary);
@@ -665,7 +667,7 @@ function parseBacklog(issue: Record<string, unknown>, item: RawGitHubProjectItem
     jira: `${item.title} ${str(issue.body) ?? ''}`.match(/\bSPINE-\d+\b/i)?.[0]?.toUpperCase() ?? '',
     fields,
     closingPrs,
-    pausedPrs
+    closingLinks
   };
 }
 
@@ -681,10 +683,38 @@ const ISSUE_METADATA_FRAGMENT = `
   assignees(first: 10) { nodes { login } }
 `;
 
-const ISSUE_HYDRATE_FRAGMENT = `
+const PR_LABELS = `labels(first: 100) { nodes { name } pageInfo { hasNextPage } }`;
+
+function linkedPrLabels(issue: Record<string, unknown>) {
+  const result = new Map<string, 'paused' | 'enabled' | 'unknown'>();
+  const events = asArray(record(issue.timelineItems)?.nodes);
+  const references = events.map((entry) => {
+    const event = record(entry);
+    return event?.__typename === 'CrossReferencedEvent'
+      ? event.source
+      : event?.__typename === 'ConnectedEvent'
+        ? event.subject
+        : undefined;
+  });
+  for (const entry of [...references, ...asArray(record(issue.closedByPullRequestsReferences)?.nodes)]) {
+    const pr = record(entry);
+    const repo = normalizeGitHubRepo(str(record(pr?.repository)?.nameWithOwner) ?? '');
+    const number = num(pr?.number);
+    if (!repo || !number || pr?.state !== 'OPEN') continue;
+    const labels = record(pr.labels);
+    const paused = asArray(labels?.nodes).some((label) => str(record(label)?.name)?.toLowerCase() === 'fix-bot:paused');
+    const known = Array.isArray(labels?.nodes) && record(labels?.pageInfo)?.hasNextPage === false;
+    result.set(formatGitHubIssueRef({ repo, number }), paused ? 'paused' : known ? 'enabled' : 'unknown');
+  }
+  return result;
+}
+
+function issueHydrateFragment(backlog: boolean) {
+  const labels = backlog ? PR_LABELS : '';
+  return `
   id
-  closedByPullRequestsReferences(first: 5) {
-    nodes { ${PR_CLOSING_FRAGMENT} }
+  closedByPullRequestsReferences(first: ${backlog ? 10 : 5}) {
+    nodes { ${PR_CLOSING_FRAGMENT} ${labels} }
   }
   timelineItems(
     last: 25
@@ -705,17 +735,18 @@ const ISSUE_HYDRATE_FRAGMENT = `
       }
       ... on CrossReferencedEvent {
         source {
-          ... on PullRequest { ${PR_LIGHT_FRAGMENT} }
+          ... on PullRequest { ${PR_LIGHT_FRAGMENT} ${labels} }
         }
       }
       ... on ConnectedEvent {
         subject {
-          ... on PullRequest { ${PR_LIGHT_FRAGMENT} }
+          ... on PullRequest { ${PR_LIGHT_FRAGMENT} ${labels} }
         }
       }
     }
   }
 `;
+}
 
 const ISSUE_DETAIL_FRAGMENT = `
   id
@@ -1346,13 +1377,14 @@ export class GitHubClient {
       chunks.push(uniqueIds.slice(i, i + HYDRATE_BATCH_SIZE));
     }
 
+    const fragment = issueHydrateFragment(items.some((item) => !!item.backlog));
     const hydratedById = new Map<string, Record<string, unknown>>();
     const batchResults = await mapConcurrent(chunks, 3, async (ids) => {
       const data = await this.graphql(
         `
         query HydrateProjectIssues($ids: [ID!]!) {
           nodes(ids: $ids) {
-            ... on Issue { ${ISSUE_HYDRATE_FRAGMENT} }
+            ... on Issue { ${fragment} }
           }
         }
         `,
@@ -1377,6 +1409,7 @@ export class GitHubClient {
         ...item,
         ...(enriched.addedToProjectAt ? { addedToProjectAt: enriched.addedToProjectAt } : {}),
         transitions: enriched.transitions,
+        ...(item.backlog ? { linkedPrLabels: linkedPrLabels(detail) } : {}),
         pullRequests: enriched.pullRequests
       };
     });

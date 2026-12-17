@@ -341,6 +341,7 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   epic.labels = ['epic'];
   child.parentId = epic.nodeId;
   child.assignees = ['ada'];
+  child.pullRequests[0].referenceOnly = true;
   child.pullRequests.push(...epic.pullRequests, {
     ...child.pullRequests[0],
     nodeId: 'PR_billing_20',
@@ -403,9 +404,11 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   await expect(pr('acme/billing-svc#20').getByText('Closed', { exact: true })).toBeVisible();
   const draft = pr('acme/billing-svc#19');
   await expect(draft.getByText('Draft', { exact: true })).toBeVisible();
+  await expect(draft.getByText('References issue')).toBeVisible();
   await expect(draft.getByRole('button', { name: '/devbot review' })).toBeEnabled();
   const ready = pr('acme/ui-web#88');
   await expect(ready.getByText('Ready', { exact: true })).toBeVisible();
+  await expect(ready.getByText('Closes issue')).toBeVisible();
   await expect(ready).toContainText('outside the configured team repositories');
   await expect(drawer.getByRole('button', { name: '/devbot review' })).toHaveCount(1);
   await ready.getByRole('button', { name: /CI failing/ }).hover();

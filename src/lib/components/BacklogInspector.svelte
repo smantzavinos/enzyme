@@ -79,8 +79,7 @@
       <div class="space-y-3 px-5 py-4">
         <h3 class="font-semibold uppercase">Pull requests</h3>
         {#each x.pullRequests as p (p.url)}{@const key = formatGitHubIssueRef(p)}
-          {@const restriction =
-            p.state === 'closed' || p.state === 'merged' ? `This PR is ${p.state}.` : devbotRestriction(x, key)}
+          {@const restriction = devbotRestriction(x, key)}
           <article aria-label={key} class="space-y-2.5 rounded-lg border bg-surface-muted/40 p-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="min-w-0 wrap-anywhere text-muted-foreground"
@@ -101,6 +100,9 @@
             </a>
             <div class="flex flex-wrap items-center gap-2">
               <PrChecks pr={p} />
+              <span class="text-[11px] text-muted-foreground">
+                {x.closingLinks.includes(key) ? 'Closes issue' : 'References issue'}
+              </span>
               {#if p.reviewState !== 'none'}<Chip>{p.reviewState.replaceAll('-', ' ')}</Chip
                 >{/if}{#if x.pausedPrs.includes(key)}<Chip tone="warning">fix-bot:paused</Chip>{/if}
             </div>

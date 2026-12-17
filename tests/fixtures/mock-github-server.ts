@@ -8,6 +8,9 @@ export interface MockPrCheckContext {
 
 export interface MockPrRecord {
   nodeId?: string;
+  referenceOnly?: boolean;
+  labels?: string[];
+  comments?: string[];
   repo: string;
   number: number;
   title: string;
@@ -379,6 +382,7 @@ function formatPrGraphql(pr: MockPrRecord) {
     url: pr.url,
     state: pr.state,
     isDraft: pr.isDraft,
+    labels: { nodes: (pr.labels ?? []).map((name) => ({ name })), pageInfo: { hasNextPage: false } },
     createdAt: pr.createdAt,
     mergedAt: pr.mergedAt ?? null,
     closedAt: pr.closedAt ?? null,
@@ -474,7 +478,9 @@ function formatIssueMetadataGraphql(issue: MockIssueRecord, issues: MockIssueRec
     labels: { nodes: issue.labels?.map((name) => ({ name })) ?? [] },
     comments: { nodes: issue.comments?.map((body) => ({ author: { login: 'devbot' }, body })) ?? [] },
     subIssuesSummary: { total: children.length, completed: children.filter((c) => c.state === 'CLOSED').length },
-    closedByPullRequestsReferences: { nodes: issue.pullRequests.map(formatPrGraphql) },
+    closedByPullRequestsReferences: {
+      nodes: issue.pullRequests.filter((pr) => !pr.referenceOnly).map(formatPrGraphql)
+    },
     id: issue.nodeId,
     number: issue.number,
     title: issue.title,
@@ -522,7 +528,9 @@ function formatIssueGraphql(state: MockGitHubState, issue: MockIssueRecord) {
     updatedAt: issue.updatedAt,
     repository: { nameWithOwner: issue.repo },
     assignees: { nodes: issue.assignees.map((login) => ({ login })) },
-    closedByPullRequestsReferences: { nodes: issue.pullRequests.map(formatPrGraphql) },
+    closedByPullRequestsReferences: {
+      nodes: issue.pullRequests.filter((pr) => !pr.referenceOnly).map(formatPrGraphql)
+    },
     timelineItems: { nodes: timelineNodes },
     projectItems: {
       nodes: issue.projectItemId
@@ -886,7 +894,9 @@ function handleRequest(
     'body' in body &&
     typeof body.body === 'string'
   ) {
-    const issue = state.issues.find((i) => i.repo === commentMatch[1] && i.number === Number(commentMatch[2]));
+    const issue = [...state.issues, ...state.issues.flatMap((i) => i.pullRequests)].find(
+      (i) => i.repo === commentMatch[1] && i.number === Number(commentMatch[2])
+    );
     if (!issue) return { status: 404, json: { message: 'Not Found' } };
     (issue.comments ??= []).push(body.body);
     return { status: 201, json: { body: body.body } };
