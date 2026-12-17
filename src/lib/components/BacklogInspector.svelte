@@ -1,12 +1,14 @@
 <script lang="ts">
   /* eslint-disable svelte/no-navigation-without-resolve -- Links target external GitHub issues and PRs. */
   import { Dialog } from 'bits-ui';
-  import { ExternalLink, GitPullRequest, X } from '@lucide/svelte';
+  import { ExternalLink, X } from '@lucide/svelte';
+  import PrState from './PrState.svelte';
   import {
     allowed,
     blocked,
     bot,
     container,
+    devbotRestriction,
     fieldValue,
     prUrl,
     shaping,
@@ -76,29 +78,42 @@
       <div class="space-y-3 px-5 py-4">
         <h3 class="font-semibold uppercase">Pull requests</h3>
         {#each x.pullRequests as p (p.url)}{@const key = formatGitHubIssueRef(p)}
-          <div class="space-y-2 rounded-lg border bg-surface-muted p-3">
+          {@const restriction =
+            p.state === 'closed' || p.state === 'merged' ? `This PR is ${p.state}.` : devbotRestriction(x, key)}
+          <article aria-label={key} class="space-y-2.5 rounded-lg border bg-surface-muted/40 p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="min-w-0 wrap-anywhere text-muted-foreground"
+                >{p.repo.split('/')[0]} / <span class="font-medium text-foreground">{p.repo.split('/')[1]}</span>
+                <span class="ml-1 font-mono text-primary">#{p.number}</span></span
+              >
+              <PrState state={p.state} />
+            </div>
             <a
-              class="flex items-center gap-2 font-semibold text-primary hover:underline"
+              class="block text-sm leading-snug font-semibold wrap-anywhere hover:text-primary hover:underline"
               href={prUrl(p.repo, p.number)}
               target="_blank"
               rel="noreferrer"
-              ><GitPullRequest class="size-4 shrink-0" />{key} · {p.title}<ExternalLink class="size-3 shrink-0" /></a
+              aria-label={`${key} ${p.title}`}
             >
-            <div class="flex flex-wrap gap-2">
-              <Chip>{p.state === 'open' ? 'Ready' : p.state}</Chip><Chip
-                tone={p.checkState === 'passing' ? 'success' : p.checkState === 'failing' ? 'danger' : 'neutral'}
+              {p.title}
+              <ExternalLink class="ml-0.5 inline size-3 text-muted-foreground" />
+            </a>
+            <div class="flex flex-wrap items-center gap-2">
+              <Chip tone={p.checkState === 'passing' ? 'success' : p.checkState === 'failing' ? 'danger' : 'neutral'}
                 >CI {p.checkState}</Chip
               ><Chip>{p.reviewState}</Chip>{#if x.pausedPrs.includes(key)}<Chip tone="warning">fix-bot:paused</Chip
                 >{/if}
             </div>
-            {#if allowed(x, 'review', key)}<div class="flex flex-wrap gap-2">
+            {#if restriction}
+              <p class="text-[11px] text-muted-foreground">Devbot unavailable · {restriction}</p>
+            {:else}<div class="flex flex-wrap gap-2">
                 {#each ['review', 'fix', 'pause'] as const as op (op)}<Button
                     size="sm"
                     disabled={ctx.busy}
                     onclick={() => ctx.change(x, op, key)}>{op === 'pause' ? 'Pause fix bot' : '/devbot ' + op}</Button
                   >{/each}
               </div>{/if}
-          </div>
+          </article>
         {:else}<span class="text-muted-foreground">No linked pull requests.</span>{/each}
       </div>
       <div class="space-y-3 px-5 py-4">

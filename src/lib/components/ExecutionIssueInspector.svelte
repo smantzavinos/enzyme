@@ -5,9 +5,7 @@
     CheckCircle2,
     Clock,
     ExternalLink,
-    GitMerge,
     GitPullRequest,
-    GitPullRequestClosed,
     History,
     Loader2,
     MessageSquare,
@@ -17,6 +15,7 @@
     XCircle,
     Zap
   } from '@lucide/svelte';
+  import PrState from './PrState.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Chip from '$lib/components/ui/Chip.svelte';
   import {
@@ -131,14 +130,6 @@
     info: 'bg-info-soft text-info',
     success: 'bg-success-soft text-success',
     neutral: 'bg-surface-muted text-muted-foreground'
-  };
-
-  const dotToneClasses: Record<PrReadinessTone, string> = {
-    danger: 'bg-destructive',
-    warning: 'bg-warning',
-    info: 'bg-info',
-    success: 'bg-success',
-    neutral: 'bg-muted-foreground'
   };
 
   const reviewerRingClasses: Record<PrReviewerStatus, string> = {
@@ -327,11 +318,8 @@
                   <li class="space-y-2.5 rounded-xl border border-border bg-surface-muted/30 p-3.5 text-xs">
                     <!-- Identity row -->
                     <div class="flex flex-wrap items-center justify-between gap-2">
-                      <div class="flex min-w-0 items-center gap-1.5">
-                        <span
-                          class={cn('size-2 shrink-0 rounded-full', dotToneClasses[item.verdictTone])}
-                          aria-hidden="true"
-                        ></span>
+                      <div class="flex min-w-0 flex-wrap items-center gap-2 wrap-anywhere">
+                        <PrState state={item.pr.state} />
                         <a
                           href={item.pr.url}
                           target="_blank"
@@ -487,11 +475,7 @@
                 >
                   {#each prSummary.completed as item (`${item.pr.repo}#${item.pr.number}`)}
                     <li class="flex items-center gap-2 px-3 py-2 text-xs">
-                      {#if item.pr.state === 'merged'}
-                        <GitMerge class="size-3.5 shrink-0 text-success" aria-hidden="true" />
-                      {:else}
-                        <GitPullRequestClosed class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      {/if}
+                      <PrState state={item.pr.state} />
                       <a
                         href={item.pr.url}
                         target="_blank"
@@ -505,9 +489,7 @@
                         {item.pr.title}
                       </span>
                       <span class="shrink-0 text-[11px] text-muted-foreground">
-                        {item.pr.state === 'merged' ? 'merged' : 'closed'}{item.relativeTimeLabel
-                          ? ` ${item.relativeTimeLabel}`
-                          : ''}
+                        {item.relativeTimeLabel ?? ''}
                       </span>
                     </li>
                   {/each}

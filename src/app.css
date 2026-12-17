@@ -30,6 +30,11 @@
   --info-soft: oklch(0.95 0.04 235);
   --ring: oklch(0.55 0.19 275);
   --radius: 0.65rem;
+  /* GitHub Primer pull request states, independent of CI/readiness. */
+  --pr-open: #1a7f37;
+  --pr-draft: #59636e;
+  --pr-merged: #8250df;
+  --pr-closed: #d1242f;
 }
 
 .dark {
@@ -54,6 +59,10 @@
   --info: oklch(0.74 0.12 235);
   --info-soft: oklch(0.31 0.06 235);
   --ring: oklch(0.72 0.16 280);
+  --pr-open: #3fb950;
+  --pr-draft: #9198a1;
+  --pr-merged: #ab7df8;
+  --pr-closed: #f85149;
 }
 
 @theme inline {

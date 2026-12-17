@@ -341,6 +341,14 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   epic.labels = ['epic'];
   child.parentId = epic.nodeId;
   child.assignees = ['ada'];
+  child.pullRequests.push(...epic.pullRequests, {
+    ...child.pullRequests[0],
+    nodeId: 'PR_billing_20',
+    state: 'CLOSED',
+    number: 20,
+    url: 'https://github.com/acme/billing-svc/pull/20',
+    title: 'Previous invoice design'
+  });
   mockState.statusOptions = state.statusOptions.map((o) => ({
     ...o,
     name: o.name.replace('Up Next', 'Up next').replace('In Progress', 'In progress')
@@ -359,6 +367,7 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
         projectNumber: 15,
         projectTitle: 'Spine Backlog',
         trackingRepo: 'acme/platform',
+        activeRepos: ['acme/billing-svc'],
         fixVersionFieldId: state.fixVersionFieldId,
         fixVersionFieldType: 'single-select',
         activeFixVersion: 'v2.4'
@@ -389,6 +398,16 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   const drawer = page.getByRole('dialog');
   await expect(drawer).toContainText('In progress');
   await expect(drawer).toContainText(epic.title);
+  const pr = (name: string) => drawer.getByRole('article', { name });
+  await expect(pr('acme/auth-svc#41').getByText('Merged', { exact: true })).toBeVisible();
+  await expect(pr('acme/billing-svc#20').getByText('Closed', { exact: true })).toBeVisible();
+  const draft = pr('acme/billing-svc#19');
+  await expect(draft.getByText('Draft', { exact: true })).toBeVisible();
+  await expect(draft.getByRole('button', { name: '/devbot review' })).toBeEnabled();
+  const ready = pr('acme/ui-web#88');
+  await expect(ready.getByText('Ready', { exact: true })).toBeVisible();
+  await expect(ready).toContainText('outside the configured team repositories');
+  await expect(drawer.getByRole('button', { name: '/devbot review' })).toHaveCount(1);
   await page.keyboard.press('Escape');
   await expect(drawer).toHaveCount(0);
 });

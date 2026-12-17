@@ -1,0 +1,21 @@
+<script lang="ts">
+  import { GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft } from '@lucide/svelte';
+  import type { GitHubPrState } from '$lib/github';
+
+  let { state }: { state: GitHubPrState } = $props();
+  const states = {
+    open: { icon: GitPullRequest, label: 'Ready', description: 'Open for review, not necessarily ready to merge' },
+    draft: { icon: GitPullRequestDraft, label: 'Draft', description: 'Work in progress' },
+    merged: { icon: GitMerge, label: 'Merged', description: 'Merged into the base branch' },
+    closed: { icon: GitPullRequestClosed, label: 'Closed', description: 'Closed without merging' }
+  };
+  const Icon = $derived(states[state].icon);
+</script>
+
+<span
+  class="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold"
+  style:color={`var(--pr-${state})`}
+  title={states[state].description}
+>
+  <Icon class="size-4" aria-hidden="true" />{states[state].label}
+</span>

@@ -32,7 +32,14 @@ function card(raw: RawGitHubProjectItem, config: ProjectGitHubConfig, now: numbe
   const stamp = createHash('sha256')
     .update(JSON.stringify([raw.updatedAt, raw.state, raw.projectItemId, raw.assignees, raw.title, raw.backlog]))
     .digest('hex');
-  return { ...toOverlay(raw, config, ['Done', 'Canceled'], now), ...raw.backlog, status: plain(raw.status), stamp };
+  const outOfScopePrs = raw.backlog.closingPrs.filter((key) => !inScope(key.split('#')[0], config));
+  return {
+    ...toOverlay(raw, config, ['Done', 'Canceled'], now),
+    ...raw.backlog,
+    outOfScopePrs,
+    status: plain(raw.status),
+    stamp
+  };
 }
 function failure(error: unknown, write = false): { ok: false; error: GitHubErrorBody } {
   return {
@@ -84,15 +91,13 @@ export async function loadBacklog(
     return failure(e);
   }
 }
+function inScope(repo: string, config: ProjectGitHubConfig) {
+  return [config.trackingRepo, ...(config.activeRepos ?? [])].some((r) => r.toLowerCase() === repo.toLowerCase());
+}
 function linked(ref: string, config: ProjectGitHubConfig): GitHubIssueReference {
   const [name, n] = ref.split('#');
   const repo = normalizeGitHubRepo(name);
-  if (
-    !repo ||
-    ![config.trackingRepo, ...(config.activeRepos ?? [])].some((r) => r.toLowerCase() === repo.toLowerCase()) ||
-    !Number.isSafeInteger(+n) ||
-    +n < 1
-  )
+  if (!repo || !inScope(repo, config) || !Number.isSafeInteger(+n) || +n < 1)
     throw new Error('PR outside the configured repositories.');
   return { repo, number: +n };
 }
