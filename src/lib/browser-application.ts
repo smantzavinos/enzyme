@@ -1,3 +1,4 @@
+import { parseBoard } from './backlog';
 import type { PlanApplication } from './plan-view';
 import {
   parseGitHubExecutionResponse,
@@ -132,6 +133,15 @@ export function createPlanApplication(selectedProject: () => string): PlanApplic
       );
       if (!parsed.ok) throw new Error(parsed.error);
       return parsed.value;
+    },
+    backlog: {
+      async load() {
+        return parseBoard(await requestJson(`/api/github/backlog?${query()}`));
+      },
+      async change(change) {
+        const result = record(await requestJson(`/api/github/backlog?${query()}`, post(change)));
+        if (result.ok !== true) throw new Error('Invalid backlog update response.');
+      }
     },
     async loadGitHubExecution(options) {
       const params = new URLSearchParams({ project: selectedProject() });

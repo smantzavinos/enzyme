@@ -47,6 +47,10 @@ export interface MockTransition {
 }
 
 export interface MockIssueRecord {
+  fields?: Record<string, string>;
+  parentId?: string;
+  labels?: string[];
+  comments?: string[];
   nodeId: string;
   repo: string;
   number: number;
@@ -427,7 +431,10 @@ function formatPrGraphql(pr: MockPrRecord) {
 }
 
 function buildFieldValues(state: MockGitHubState, issue: MockIssueRecord) {
-  const nodes: Record<string, unknown>[] = [];
+  const nodes: Record<string, unknown>[] = Object.entries(issue.fields ?? {}).map(([name, value]) => ({
+    field: { id: name, name },
+    name: value
+  }));
   if (issue.statusOptionId) {
     const opt = state.statusOptions.find((entry) => entry.id === issue.statusOptionId);
     if (opt) {
@@ -456,8 +463,15 @@ function buildFieldValues(state: MockGitHubState, issue: MockIssueRecord) {
   return nodes;
 }
 
-function formatIssueMetadataGraphql(issue: MockIssueRecord) {
+function formatIssueMetadataGraphql(issue: MockIssueRecord, issues: MockIssueRecord[]) {
+  const children = issues.filter((x) => x.parentId === issue.nodeId);
   return {
+    body: issue.body,
+    parent: issue.parentId ? { id: issue.parentId } : null,
+    labels: { nodes: issue.labels?.map((name) => ({ name })) ?? [] },
+    comments: { nodes: issue.comments?.map((body) => ({ author: { login: 'devbot' }, body })) ?? [] },
+    subIssuesSummary: { total: children.length, completed: children.filter((c) => c.state === 'CLOSED').length },
+    closedByPullRequestsReferences: { nodes: issue.pullRequests.map(formatPrGraphql) },
     id: issue.nodeId,
     number: issue.number,
     title: issue.title,
@@ -591,6 +605,16 @@ function handleRequest(
       };
     }
 
+    if (query.includes('BacklogContext'))
+      return {
+        status: 200,
+        json: {
+          data: {
+            viewer: { login: 'Ada' },
+            repository: { milestones: { nodes: [{ title: 'v2.4', dueOn: '2026-09-01T00:00:00Z' }] } }
+          }
+        }
+      };
     if (query.includes('GetProjectSchema')) {
       if (vars.projectId !== state.projectId) return { status: 200, json: { data: { node: null } } };
       return {
@@ -627,7 +651,7 @@ function handleRequest(
           createdAt: issue.addedToProjectAt ?? issue.createdAt,
           updatedAt: issue.updatedAt,
           fieldValues: { nodes: buildFieldValues(state, issue) },
-          content: metadataOnly ? formatIssueMetadataGraphql(issue) : formatIssueGraphql(state, issue)
+          content: metadataOnly ? formatIssueMetadataGraphql(issue, state.issues) : formatIssueGraphql(state, issue)
         }));
       const first = typeof vars.first === 'number' && vars.first > 0 ? vars.first : allProjectItems.length;
       const startIndex =
@@ -838,6 +862,21 @@ function handleRequest(
         assignees: issue.assignees.map((login) => ({ login }))
       }));
     return { status: 200, json: list };
+  }
+
+  const commentMatch = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/comments$/.exec(pathname);
+  if (
+    method === 'POST' &&
+    commentMatch &&
+    body &&
+    typeof body === 'object' &&
+    'body' in body &&
+    typeof body.body === 'string'
+  ) {
+    const issue = state.issues.find((i) => i.repo === commentMatch[1] && i.number === Number(commentMatch[2]));
+    if (!issue) return { status: 404, json: { message: 'Not Found' } };
+    (issue.comments ??= []).push(body.body);
+    return { status: 201, json: { body: body.body } };
   }
 
   // REST: create issue

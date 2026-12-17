@@ -667,7 +667,7 @@ function parsePr(value: unknown): GitHubLinkedPullRequest | undefined {
   };
 }
 
-function parseOverlay(value: unknown): GitHubIssueOverlay | undefined {
+export function parseOverlay(value: unknown): GitHubIssueOverlay | undefined {
   const obj = record(value);
   if (!obj) return undefined;
   const ref = parseRef(obj.ref);

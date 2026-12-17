@@ -13,6 +13,7 @@
     Sun,
     Workflow
   } from '@lucide/svelte';
+  import { backlogViews, type Workspace } from '$lib/backlog';
   import Button from '$lib/components/ui/Button.svelte';
   import { selectClass } from '$lib/components/ui/styles';
   import { theme } from '$lib/theme.svelte';
@@ -23,6 +24,7 @@
     selectedProject,
     projectTitle,
     workspace,
+    backlog = false,
     onSelectWorkspace,
     onOpenGitHubSettings,
     status,
@@ -39,8 +41,9 @@
     projects: string[];
     selectedProject: string;
     projectTitle?: string;
-    workspace?: 'plan' | 'execution';
-    onSelectWorkspace?: (workspace: 'plan' | 'execution') => void;
+    workspace?: Workspace;
+    backlog?: boolean;
+    onSelectWorkspace?: (workspace: Workspace) => void;
     onOpenGitHubSettings?: () => void;
     status: 'saved' | 'saving' | 'error';
     error: string;
@@ -94,7 +97,7 @@
   </div>
 
   {#if onSelectWorkspace && projectTitle}
-    <nav aria-label="Workspace" class="inline-flex rounded-lg border border-border bg-surface-muted/60 p-0.5">
+    <nav aria-label="Workspace" class="inline-flex flex-wrap rounded-lg border border-border bg-surface-muted/60 p-0.5">
       <button
         type="button"
         aria-current={workspace === 'plan' ? 'page' : undefined}
@@ -104,8 +107,19 @@
           workspace === 'plan' ? 'bg-surface text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
         )}
       >
-        Plan
+        {backlog ? 'WBS' : 'Plan'}
       </button>
+      {#if backlog}{#each backlogViews as view (view)}<button
+            type="button"
+            aria-current={workspace === view ? 'page' : undefined}
+            onclick={() => onSelectWorkspace(view)}
+            class={cn(
+              'cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors',
+              workspace === view
+                ? 'bg-surface text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            )}>{view}</button
+          >{/each}{/if}
       <button
         type="button"
         aria-current={workspace === 'execution' ? 'page' : undefined}
@@ -117,7 +131,7 @@
             : 'text-muted-foreground hover:text-foreground'
         )}
       >
-        Execution
+        {backlog ? 'Queue & People' : 'Execution'}
       </button>
     </nav>
   {/if}

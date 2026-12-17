@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { changeBacklog, loadBacklog } from '../src/lib/server/backlog-service';
+import { actionQueue, effort, hierarchy, parseBoard, percent, waiting } from '../src/lib/backlog';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -120,6 +122,81 @@ function deps(): GitHubServiceDependencies {
     executeCommand: (...args) => commandService.executeCommand(...args)
   };
 }
+
+describe('Spine backlog', () => {
+  it('posts a single gate-specific command without advancing the bot or accepting a stale repeat', async () => {
+    const x = state.issues[0];
+    x.fields = { Driver: 'Bot', 'Waiting for': '💬 answer' };
+    x.statusOptionId = 'pause';
+    state.statusOptions.push({ id: 'pause', name: 'Your turn', color: 'GRAY' });
+    const { revision, cards } = parseBoard(await loadBacklog('plan.json', deps()));
+    const change = { id: x.nodeId, stamp: cards[0].stamp, revision, action: 'reply', value: '1A, 2B' };
+    expect(await changeBacklog('plan.json', { ...change, action: 'approve' }, deps())).toMatchObject({ ok: false });
+    expect(await changeBacklog('plan.json', change, deps())).toEqual({ ok: true });
+    expect(await changeBacklog('plan.json', change, deps())).toMatchObject({
+      ok: false,
+      error: { code: 'revision-conflict' }
+    });
+    expect(x.comments).toEqual(['/devbot answer: 1A, 2B']);
+    expect(x.statusOptionId).toBe('pause');
+  });
+  it('rolls up mixed descendants across versions without counting containers or human activity as bot WIP', async () => {
+    const [epic, story, leaf, other] = state.issues;
+    epic.labels = ['epic'];
+    epic.fields = { Driver: 'Bot' };
+    story.parentId = epic.nodeId;
+    story.fields = { Driver: 'Bot' };
+    leaf.parentId = story.nodeId;
+    leaf.fields = { Driver: 'Bot' };
+    leaf.statusOptionId = 'opt_in_progress';
+    other.parentId = epic.nodeId;
+    other.state = 'CLOSED';
+    state.statusOptions.push({ id: 'wait', name: 'Your turn', color: 'YELLOW' });
+    state.statusOptions = state.statusOptions.map((o) => ({
+      ...o,
+      name: o.name.replace('In Progress', 'In progress').replace('In Review', 'In review')
+    }));
+    state.issues.push({
+      ...leaf,
+      nodeId: 'I_x',
+      number: 100,
+      projectItemId: 'P_x',
+      statusOptionId: 'wait',
+      fields: { Driver: 'Bot', 'Waiting for': '💬 answer' },
+      comments: ['⭐ 1A']
+    });
+    const data = parseBoard(await loadBacklog('plan.json', deps()));
+    const tree = hierarchy(data.cards);
+    const children = tree.leaves(data.cards[0]);
+    expect(children.map((c) => c.ref.number)).toEqual([12, 13, 100]);
+    expect(percent(children)).toBe(33);
+    expect(effort(data.cards).wip).toBe(1);
+    expect(actionQueue(data.cards).map((x) => x.recommendation)).toEqual(['⭐ 1A']);
+    const wait = data.cards.find((x) => x.id === 'I_x')!;
+    expect(waiting(wait)).toBe('Answer');
+    const blocked = { ...wait, status: 'In progress', fields: { Driver: 'Human' }, labels: ['blocked'] };
+    const merge = { ...wait, fields: { Driver: 'Bot', 'Waiting for': '🔀 merge PR' } };
+    const paused = { ...wait, fields: { Driver: 'Bot', 'Waiting for': "⏳ Bot's turn" } };
+    expect(actionQueue([blocked, wait, paused, merge]).map(waiting)).toEqual(['Merge PR', 'Answer', 'Blocked']);
+  });
+  it('rejects container automation, foreign PR commands and stale cards without writing', async () => {
+    const [parent, child] = state.issues;
+    parent.statusOptionId = 'opt_backlog';
+    child.parentId = parent.nodeId;
+    const { cards, revision } = parseBoard(await loadBacklog('plan.json', deps()));
+    const change = (index: number, action: string, value = '') =>
+      changeBacklog('plan.json', { revision, stamp: cards[index].stamp, id: cards[index].id, action, value }, deps());
+    expect(await change(0, 'Driver', 'Bot')).toMatchObject({ ok: false, error: { code: 'operation-rejected' } });
+    expect(await change(1, 'review', 'acme/platform#99')).toMatchObject({
+      ok: false,
+      error: { code: 'operation-rejected' }
+    });
+    expect(await change(1, 'Waiting for', 'merge PR')).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+    child.statusOptionId = 'opt_backlog';
+    expect(await change(1, 'commit')).toMatchObject({ ok: false, error: { code: 'revision-conflict' } });
+    expect(child.statusOptionId).toBe('opt_backlog');
+  });
+});
 
 describe('GitHub Slice 2 services (UC-4 to UC-6)', () => {
   it('loads Execution snapshot with dynamic stages, dwell/stalled detection, PR rollups, and active native tasks (UC-4 & UC-5)', async () => {

@@ -331,3 +331,64 @@ test('GitHub Planning & Execution end-to-end across UC-1 through UC-6', async ({
   await page.getByRole('button', { name: 'Open in Plan' }).first().click();
   await expect(page.getByRole('treeitem', { name: /Datacenter Rack Setup/ })).toBeVisible();
 });
+
+test('Spine commit survives reload, appears on the owner desk and can be inspected in the release tree', async ({
+  page
+}) => {
+  const state = createDefaultMockGitHubState();
+  Object.assign(mockState, state);
+  const [epic, child] = mockState.issues;
+  epic.labels = ['epic'];
+  child.parentId = epic.nodeId;
+  child.assignees = ['ada'];
+  mockState.statusOptions = state.statusOptions.map((o) => ({
+    ...o,
+    name: o.name.replace('Up Next', 'Up next').replace('In Progress', 'In progress')
+  }));
+  const filename = 'spine.json';
+  const url = `${appBaseUrl}/api/project?project=${filename}`;
+  await page.request.post(`${appBaseUrl}/api/projects`, { data: { operation: 'create', filename, title: 'Spine' } });
+  const loaded = record(await (await page.request.get(url)).json());
+  const saved = await page.request.post(url, {
+    data: {
+      expectedRevision: loaded.revision,
+      command: {
+        type: 'set-github-config',
+        org: state.org,
+        projectId: state.projectId,
+        projectNumber: 15,
+        projectTitle: 'Spine Backlog',
+        trackingRepo: 'acme/platform',
+        fixVersionFieldId: state.fixVersionFieldId,
+        fixVersionFieldType: 'single-select',
+        activeFixVersion: 'v2.4'
+      }
+    }
+  });
+  expect(saved.ok()).toBeTruthy();
+  await page.goto(`${appBaseUrl}/?project=${filename}`);
+  const click = async (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await click('Plan');
+  mockState.failNextMutation = 'Project is read-only';
+  await click('Commit →');
+  await expect(page.getByRole('alert')).toContainText('Project is read-only');
+  await click('Commit →');
+  await expect(page.getByRole('button', { name: 'Return acme/platform#11 to Ready' })).toBeVisible();
+  await page.reload();
+  await click('My Desk');
+  await click('Start →');
+  await expect(page.getByRole('button', { name: 'Blocked', exact: true })).toBeVisible();
+  await click('Execution');
+  await click('Bots');
+  await expect(page.getByText('0/2')).toBeVisible();
+  await click('By Epic');
+  await expect(page.getByText(child.title, { exact: false })).toBeVisible();
+  await click('Roadmap');
+  await click('Expand all');
+  await page.getByRole('button', { name: /Billing webhook retry queue/ }).click();
+  const drawer = page.getByRole('dialog');
+  await expect(drawer).toContainText('In progress');
+  await expect(drawer).toContainText(epic.title);
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+});

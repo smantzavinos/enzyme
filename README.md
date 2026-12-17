@@ -82,6 +82,17 @@ Enzyme optionally integrates with **GitHub Projects (v2)** and repositories whil
 
 See [`docs/requirements/use_cases.md`](docs/requirements/use_cases.md) for the full GitHub workflow specification.
 
+### Spine Backlog
+
+When the configured project is `globusmedical` project #15 or titled `Spine Backlog`, the live app opens **My Desk**. **WBS** and **Queue & People** retain the original editor and execution tools. Other projects keep the original navigation.
+
+- **My Desk** defaults to the server token's GitHub viewer. Switching people filters the display; it does **not** change the identity performing writes. Review bot recommendations in the inspector before sending a gate reply.
+- **Execution** groups the team by person or Epic. **Bots** shows the queue and WIP (Bot leaves in progress or review). `Waiting for` is read-only. Heartbeats and sweep counters depend on board fields or reported round information; absent telemetry is not simulated.
+- **Plan** accepts Inbox issues, edits backlog fields, attaches native sub-issues and commits Ready leaves to Up next. Commit authorizes work; it does not run a bot. The external dispatcher and PR sweep enforce concurrency and loop limits.
+- **Roadmap** counts board leaves by Fix version, including closed issues. Dates come from open tracking-repository milestones with matching titles. Rollups use board-visible descendants; the close action requires GitHub's sub-issue summary to show every child complete.
+
+`GET /api/github/backlog?project=…` loads the board across releases (up to 500 project items). `POST` takes a card ID, project revision, card stamp, action and value. The server checks the current card before writing. GitHub writes require the corresponding project, issue and PR permissions. Multi-step writes like acceptance or takeover are not transactional on GitHub; refresh after a failure before retrying. Approvals and replies post `/devbot` comments, not local status changes. Use **Refresh** after external changes. Review and merge PRs on GitHub; Enzyme never merges them.
+
 ## Share a read-only project plan
 
 Select a project and click **Export HTML** in the header. Send the downloaded `<project>-plan.html` file to a reviewer; they can double-click it in a modern browser with JavaScript enabled. It needs **no Enzyme installation, local server, or internet connection**. All scripts, styles, icons, and fonts are embedded (roughly 0.8 MB plus the project data).

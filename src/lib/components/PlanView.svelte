@@ -24,6 +24,8 @@
   import type { CreateProjectRequest } from '$lib/project-management';
   import { readPreference, writePreference } from '$lib/preferences';
   import ReadOnlyHeader from '$lib/components/ReadOnlyHeader.svelte';
+  import BacklogWorkspace from './BacklogWorkspace.svelte';
+  import { spineBoard, type Workspace } from '$lib/backlog';
   import AppHeader from '$lib/components/AppHeader.svelte';
   import BulkLabelControls from '$lib/components/BulkLabelControls.svelte';
   import DeleteSubtreeDialog from '$lib/components/DeleteSubtreeDialog.svelte';
@@ -148,7 +150,8 @@
   let assigneePickerOpen = $state(false);
   let githubSettingsOpen = $state(false);
   let githubReconcileOpen = $state(false);
-  let workspace = $state<'plan' | 'execution'>('plan');
+  const hasBacklog = $derived(!!application?.backlog && spineBoard(project?.github));
+  let workspace = $state<Workspace>(untrack(() => (hasBacklog ? 'My Desk' : 'plan')));
   let projectCreator = $state<'create' | 'clone' | undefined>();
   let keyPrefix = $state<'project' | undefined>();
   /** Outline width in pixels, remembered locally so long titles stay readable. */
@@ -1111,7 +1114,8 @@
       selectedProject={data.selectedProject}
       projectTitle={project?.title}
       {workspace}
-      onSelectWorkspace={(next: 'plan' | 'execution') => (workspace = next)}
+      backlog={hasBacklog}
+      onSelectWorkspace={(next: Workspace) => (workspace = next)}
       onOpenGitHubSettings={() => (githubSettingsOpen = true)}
       {status}
       {error}
@@ -1149,6 +1153,17 @@
         </p>
       </section>
     </main>
+  {:else if !readOnly && hasBacklog && application?.backlog && project.github && workspace !== 'plan' && workspace !== 'execution'}
+    {#key project.github.projectId + revision}
+      <BacklogWorkspace
+        api={application.backlog}
+        view={workspace}
+        people={project.people ?? []}
+        target={project.github.activeFixVersion}
+        title={project.github.projectTitle ?? `Project #${project.github.projectNumber}`}
+        invalidate={() => invalidateExecutionCache()}
+      />
+    {/key}
   {:else if !readOnly && workspace === 'execution' && application}
     <ExecutionWorkspace
       {project}

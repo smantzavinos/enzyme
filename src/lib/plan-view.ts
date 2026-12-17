@@ -1,3 +1,4 @@
+import type { BacklogApplication } from './backlog';
 import type { CommandResponse, WbsCommand } from './commands';
 import type {
   GitHubCreateAndLinkResponse,
@@ -34,6 +35,7 @@ export type PlanViewData =
 
 /** Omitted entirely in read-only mode. The view itself never performs I/O. */
 export interface PlanApplication {
+  backlog?: BacklogApplication;
   execute: (command: WbsCommand, expectedRevision: string) => Promise<CommandResponse>;
   createProject: (request: CreateProjectRequest) => Promise<CreateProjectResponse>;
   refreshJira: (itemIds: string[], signal: AbortSignal) => Promise<JiraRefreshResponse>;

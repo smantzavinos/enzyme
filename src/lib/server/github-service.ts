@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { env } from '$env/dynamic/private';
+import { bot, plain, spineBoard } from '$lib/backlog';
 import {
   DEFAULT_DWELL_THRESHOLD_HOURS,
   GITHUB_FIX_VERSION_ALL,
@@ -272,7 +273,7 @@ function resolveStatusRoles(
   };
 }
 
-function toOverlay(
+export function toOverlay(
   raw: RawGitHubProjectItem,
   config: ProjectGitHubConfig | undefined,
   doneStatusNames: readonly string[],
@@ -596,7 +597,7 @@ async function enrichItemsWithPrReadinessCached(
   };
 }
 
-async function hydrateMatchingItemsCached(
+export async function hydrateMatchingItemsCached(
   client: GitHubClient,
   cache: GitHubReadCache | undefined,
   cacheScope: string,
@@ -823,7 +824,7 @@ async function fetchOpenTrackingIssuesCached(
   );
 }
 
-async function loadConfiguredProject(
+export async function loadConfiguredProject(
   projectFile: string,
   dependencies: GitHubServiceDependencies,
   requireProjectConfig: boolean
@@ -1113,6 +1114,12 @@ export async function createAndLinkGitHubIssue(
       nowMs,
       false
     );
+    if (
+      spineBoard(githubConfig) &&
+      request.statusOptionId &&
+      plain(schema.statusField?.options.find((o) => o.id === request.statusOptionId)?.name) === 'Your turn'
+    )
+      return { ok: false, error: { code: 'operation-rejected', message: 'Your turn is reserved for bot waits.' } };
     const created = await client.createIssue(repo, {
       title,
       ...(request.body?.trim() ? { body: request.body.trim() } : {}),
@@ -1528,6 +1535,22 @@ export async function updateGitHubItemStatus(
       return { ok: false, error: { code: 'invalid-request', message: 'Requested Status option does not exist.' } };
     }
     let projectItemId = request.projectItemId;
+    // The original queue remains accessible. Do not let its general-purpose stage picker bypass bot ownership.
+    if (spineBoard(githubConfig)) {
+      if (plain(validOption.name) === 'Your turn')
+        return { ok: false, error: { code: 'operation-rejected', message: 'Your turn is reserved for bot waits.' } };
+      const items = await client.listProjectItemsMetadata(githubConfig.projectId, githubConfig.fixVersionFieldId, true);
+      const current = items.find((i) => i.ref.repo === repo && i.ref.number === request.number);
+      if (!current?.backlog || !current.projectItemId || bot(current.backlog))
+        return {
+          ok: false,
+          error: {
+            code: 'operation-rejected',
+            message: 'Use the backlog controls to manage bot work and untracked issues.'
+          }
+        };
+      projectItemId = current.projectItemId;
+    }
     if (!projectItemId) {
       const issueKey = formatGitHubIssueRef({ repo, number: request.number });
       const cachedRaw = prepared.cache?.getEntry<RawGitHubProjectItem>(

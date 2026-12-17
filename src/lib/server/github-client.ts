@@ -18,6 +18,7 @@ import {
   type GitHubSingleSelectOption,
   type GitHubStageTransition
 } from '$lib/github';
+import type { BacklogMeta } from '$lib/backlog';
 import { nativeFetch } from '$lib/server/native-fetch';
 
 export const DEFAULT_GITHUB_API_URL = 'https://api.github.com';
@@ -50,6 +51,7 @@ export class GitHubClientError extends Error {
 }
 
 export interface RawGitHubProjectItem {
+  backlog?: BacklogMeta;
   projectItemId?: string;
   issueNodeId: string;
   ref: GitHubIssueReference;
@@ -623,6 +625,66 @@ const PR_ACTIVITY_FIELDS = `
   }
 `;
 
+const BACKLOG_FRAGMENT = `
+  author { login } body parent { id } issueType { name }
+  subIssuesSummary { total completed }
+  labels(first: 100) { nodes { name } }
+  comments(last: 4) { nodes { author { login } body } }
+  closedByPullRequestsReferences(first: 10) { nodes {
+    number state repository { nameWithOwner } labels(first: 50) { nodes { name } }
+  } }
+`;
+function parseBacklog(issue: Record<string, unknown>, item: RawGitHubProjectItem, values: unknown[]): BacklogMeta {
+  const nodes = (v: unknown) => asArray(record(v)?.nodes).map(record);
+  const labels = (v: unknown) => nodes(v).map((n) => str(n?.name)?.toLowerCase() ?? '');
+  const comments = nodes(issue.comments);
+  const latest = comments.at(-1);
+  const fields: Record<string, string> = {};
+  for (const value of values) {
+    const v = record(value);
+    const name = str(record(v?.field)?.name);
+    if (name) fields[name] = str(v?.name) ?? str(v?.text) ?? String(num(v?.number) ?? '');
+  }
+  const closingPrs: string[] = [],
+    pausedPrs: string[] = [];
+  for (const p of nodes(issue.closedByPullRequestsReferences)) {
+    const repo = normalizeGitHubRepo(str(record(p?.repository)?.nameWithOwner) ?? '');
+    const number = num(p?.number);
+    if (repo && number && p?.state === 'OPEN') {
+      const key = `${repo}#${number}`;
+      closingPrs.push(key);
+      if (labels(p.labels).includes('fix-bot:paused')) pausedPrs.push(key);
+    }
+  }
+  const summary = record(issue.subIssuesSummary);
+  return {
+    id: item.issueNodeId,
+    parent: str(record(issue.parent)?.id) ?? '',
+    author: str(record(issue.author)?.login) ?? '',
+    created: item.createdAt,
+    type: str(record(issue.issueType)?.name) ?? '',
+    childCount: num(summary?.total) ?? 0,
+    closedChildren: num(summary?.completed) ?? 0,
+    labels: labels(issue.labels),
+    comment: str(latest?.body) ?? '',
+    commenter: str(record(latest?.author)?.login) ?? '',
+    recommendation:
+      comments
+        .reverse()
+        .map((c) =>
+          str(c?.body)
+            ?.split('\n')
+            .find((line) => line.includes('⭐'))
+        )
+        .find(Boolean)
+        ?.slice(0, 180) ?? '',
+    jira: `${item.title} ${str(issue.body) ?? ''}`.match(/\bSPINE-\d+\b/i)?.[0]?.toUpperCase() ?? '',
+    fields,
+    closingPrs,
+    pausedPrs
+  };
+}
+
 const ISSUE_METADATA_FRAGMENT = `
   id
   number
@@ -1003,7 +1065,7 @@ export class GitHubClient {
     return data;
   }
 
-  private async rest(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<unknown> {
+  private async rest(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<unknown> {
     const maxAttempts = method === 'GET' ? MAX_READ_RETRIES + 1 : 1;
     let response: Response | undefined;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -1167,8 +1229,45 @@ export class GitHubClient {
     return { ...(statusField ? { statusField } : {}), fields };
   }
 
+  async backlogContext(repo: string) {
+    const [owner, name] = repo.split('/');
+    const data = await this.graphql(
+      `query BacklogContext($owner:String!,$name:String!){viewer{login} repository(owner:$owner,name:$name){milestones(first:100,states:[OPEN]){nodes{title dueOn}}}}`,
+      { owner, name }
+    );
+    const dates: Record<string, string> = {};
+    for (const entry of asArray(record(record(data.repository)?.milestones)?.nodes)) {
+      const m = record(entry);
+      const title = str(m?.title),
+        date = str(m?.dueOn);
+      if (title && date) dates[title] = date;
+    }
+    return { viewer: str(record(data.viewer)?.login)?.toLowerCase() ?? '', dates };
+  }
+  async attachSubIssue(issueId: string, subIssueId: string) {
+    await this.graphql(
+      `mutation AttachSubIssue($issueId:ID!,$subIssueId:ID!){ addSubIssue(input:{issueId:$issueId,subIssueId:$subIssueId}){issue{id}} }`,
+      { issueId, subIssueId }
+    );
+  }
+  async comment(ref: GitHubIssueReference, body: string) {
+    await this.rest('POST', `/repos/${ref.repo}/issues/${ref.number}/comments`, { body });
+  }
+  async setLabel(ref: GitHubIssueReference, label: 'blocked' | 'fix-bot:paused', enabled: boolean) {
+    const path = `/repos/${ref.repo}/issues/${ref.number}/labels`;
+    if (enabled) await this.rest('POST', path, { labels: [label] });
+    else await this.rest('DELETE', `${path}/${encodeURIComponent(label)}`);
+  }
+  async closeEpic(ref: GitHubIssueReference) {
+    await this.rest('PATCH', `/repos/${ref.repo}/issues/${ref.number}`, { state: 'closed', state_reason: 'completed' });
+  }
+
   /** Phase 1: fetch lightweight Project v2 metadata without timeline/PR fan-out. */
-  async listProjectItemsMetadata(projectId: string, fixVersionFieldId: string): Promise<RawGitHubProjectItem[]> {
+  async listProjectItemsMetadata(
+    projectId: string,
+    fixVersionFieldId: string,
+    backlog = false
+  ): Promise<RawGitHubProjectItem[]> {
     const items: RawGitHubProjectItem[] = [];
     let cursor: string | null = null;
 
@@ -1187,8 +1286,9 @@ export class GitHubClient {
                   id
                   createdAt
                   updatedAt
-                  fieldValues(first: 20) {
+                  fieldValues(first: ${backlog ? 50 : 20}) {
                     nodes {
+                      ${backlog ? '... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2FieldCommon { id name } } }' : ''}
                       ... on ProjectV2ItemFieldSingleSelectValue {
                         name
                         optionId
@@ -1201,7 +1301,7 @@ export class GitHubClient {
                     }
                   }
                   content {
-                    ... on Issue { ${ISSUE_METADATA_FRAGMENT} }
+                    ... on Issue { ${ISSUE_METADATA_FRAGMENT} ${backlog ? BACKLOG_FRAGMENT : ''} }
                   }
                 }
               }
@@ -1228,12 +1328,21 @@ export class GitHubClient {
           updatedAt: str(pi.updatedAt),
           fieldValueNodes: asArray(record(pi.fieldValues)?.nodes)
         });
-        if (parsed) items.push(parsed);
+        if (parsed) {
+          const issue = record(pi.content);
+          if (backlog && issue) parsed.backlog = parseBacklog(issue, parsed, asArray(record(pi.fieldValues)?.nodes));
+          items.push(parsed);
+        }
       }
 
       const pageInfo = record(itemsConnection?.pageInfo);
       const hasNextPage = pageInfo?.hasNextPage === true;
       const endCursor = str(pageInfo?.endCursor);
+      if (backlog && hasNextPage && (!endCursor || page + 1 === MAX_PROJECT_ITEM_METADATA_PAGES))
+        throw new GitHubClientError(
+          'github-unavailable',
+          'Backlog exceeds the board page limit. Cannot compute complete rollups.'
+        );
       if (!hasNextPage || !endCursor) break;
       cursor = endCursor;
     }
