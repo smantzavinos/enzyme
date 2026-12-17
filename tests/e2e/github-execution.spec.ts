@@ -342,6 +342,12 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   child.parentId = epic.nodeId;
   child.assignees = ['ada'];
   child.pullRequests[0].referenceOnly = true;
+  epic.pullRequests
+    .find((pr) => pr.number === 88)
+    ?.checkContexts?.push(
+      { name: 'typecheck', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'deploy', status: 'COMPLETED', conclusion: 'SKIPPED' }
+    );
   child.pullRequests.push(...epic.pullRequests, {
     ...child.pullRequests[0],
     nodeId: 'PR_billing_20',
@@ -393,6 +399,28 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   await expect(page.getByText('0/2')).toBeVisible();
   await click('By Epic');
   await expect(page.getByText(child.title, { exact: false })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Draft billing-svc #19' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Merged auth-svc #41' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Closed billing-svc #20' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Ready ui-web #88' })).toHaveAttribute(
+    'href',
+    'https://github.com/acme/ui-web/pull/88'
+  );
+  const failingCI = page.getByRole('button', { name: /CI failing.*ui-web#88/ });
+  await expect(failingCI).toHaveText('CI 3/5');
+  await failingCI.hover();
+  const checks = page.getByRole('dialog', { name: 'Checks for acme/ui-web#88' });
+  await expect(checks.getByRole('listitem')).toHaveCount(5);
+  await expect(checks.getByRole('listitem').first()).toContainText(/unit-tests\s*Failed/);
+  await page.keyboard.press('Escape');
+  await expect(checks).toHaveCount(0);
+  const pendingCI = page.getByRole('button', { name: /CI pending.*billing-svc#19/ });
+  await expect(pendingCI).toHaveText('CI 0/1');
+  await pendingCI.press('Enter');
+  const pending = page.getByRole('dialog', { name: 'Checks for acme/billing-svc#19' });
+  await expect(pending.getByRole('listitem')).toContainText('In progress');
+  await page.keyboard.press('Escape');
+  await expect(pending).toHaveCount(0);
   await click('Roadmap');
   await click('Expand all');
   await page.getByRole('button', { name: /Billing webhook retry queue/ }).click();
@@ -412,14 +440,12 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   await expect(ready).toContainText('outside the configured team repositories');
   await expect(drawer.getByRole('button', { name: '/devbot review' })).toHaveCount(1);
   await ready.getByRole('button', { name: /CI failing/ }).hover();
-  const checks = page.getByRole('dialog', { name: 'Checks for acme/ui-web#88' });
   await expect(checks).toBeVisible();
   await expect(checks.getByRole('listitem').first()).toContainText(/unit-tests\s*Failed/);
   await expect(checks.getByRole('listitem').filter({ hasText: 'build' })).toContainText('Passed');
   await page.keyboard.press('Escape');
   await expect(checks).toHaveCount(0);
   await draft.getByRole('button', { name: /CI pending/ }).press('Enter');
-  const pending = page.getByRole('dialog', { name: 'Checks for acme/billing-svc#19' });
   await expect(pending.getByRole('listitem')).toContainText('In progress');
   await page.keyboard.press('Escape');
   await expect(pending).toHaveCount(0);

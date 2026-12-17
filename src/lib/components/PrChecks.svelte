@@ -6,7 +6,7 @@
   import { prUrl } from '$lib/backlog';
   import Chip from './ui/Chip.svelte';
 
-  let { pr, label }: { pr: GitHubLinkedPullRequest; label?: string } = $props();
+  let { pr, label, compact = false }: { pr: GitHubLinkedPullRequest; label?: string; compact?: boolean } = $props();
   const states = {
     failing: { icon: CircleX, tone: 'text-destructive', rank: 0 },
     pending: { icon: Clock, tone: 'text-warning', rank: 1 },
@@ -19,6 +19,11 @@
   );
   const status = $derived(pr.checkState === 'none' ? 'No CI' : `CI ${pr.checkState}`);
   const name = $derived(`Checks for ${pr.repo}#${pr.number}`);
+  const ratio = $derived(
+    checks.length && !pr.checksIncomplete
+      ? `${checks.filter((check) => check.result === 'passing').length}/${checks.length}`
+      : ''
+  );
   function outcome(check: GitHubPrCheck) {
     if (check.detail === 'success') return 'Passed';
     if (check.detail === 'failure') return 'Failed';
@@ -26,28 +31,39 @@
   }
 </script>
 
-{#if pr.checkState === 'none' && !checks.length && !label}
-  <Chip>No CI</Chip>
+{#if pr.checkState === 'none' && !checks.length && !label && !pr.checksIncomplete}
+  {#if compact}<span class="text-muted-foreground">No CI</span>{:else}<Chip>No CI</Chip>{/if}
 {:else}
   <Popover.Root>
     <Popover.Trigger
       openOnHover
       openDelay={140}
       closeDelay={200}
-      aria-label={`${label ?? status} · ${name}`}
-      class="cursor-pointer rounded-full hover:ring-1 hover:ring-border-strong"
+      aria-label={`${label ?? status}${compact && ratio ? ` · ${ratio} passed` : ''} · ${name}`}
+      class={[
+        'cursor-pointer',
+        compact
+          ? 'rounded-sm font-semibold tabular-nums underline-offset-2 hover:underline'
+          : 'rounded-full hover:ring-1 hover:ring-border-strong'
+      ]}
     >
-      <Chip
-        tone={pr.checkState === 'failing'
-          ? 'danger'
-          : pr.checkState === 'passing'
-            ? 'success'
-            : pr.checkState === 'pending'
-              ? 'warning'
-              : 'neutral'}
-      >
-        {label ?? status}<ChevronDown class="size-3" aria-hidden="true" />
-      </Chip>
+      {#if compact}
+        <span class={pr.checkState === 'none' ? 'text-muted-foreground' : states[pr.checkState].tone}>
+          {ratio ? `CI ${ratio}` : status}
+        </span>
+      {:else}
+        <Chip
+          tone={pr.checkState === 'failing'
+            ? 'danger'
+            : pr.checkState === 'passing'
+              ? 'success'
+              : pr.checkState === 'pending'
+                ? 'warning'
+                : 'neutral'}
+        >
+          {label ?? status}<ChevronDown class="size-3" aria-hidden="true" />
+        </Chip>
+      {/if}
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Content
