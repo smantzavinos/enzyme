@@ -3,7 +3,7 @@
   "description": "Local-first work-breakdown-structure, forward scheduling, and GitHub Projects v2 execution editor.",
   "license": "MIT",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "packageManager": "pnpm@11.17.0",
   "type": "module",
   "bin": {
