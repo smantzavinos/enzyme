@@ -56,6 +56,7 @@
   import { GANTT_ZOOMS, GANTT_ZOOM_LEVELS, isGanttZoomLevel, stepGanttZoom, type GanttZoomLevel } from '$lib/gantt';
   import { formatGitHubIssueRef, type GitHubOverlayState } from '$lib/github';
   import { createExecutionClientCache } from '$lib/execution-client-cache';
+  import { BacklogSession } from '$lib/backlog-session.svelte';
   import {
     filterUnlinkedJiraIssues,
     type JiraIssueTypeFilter,
@@ -172,6 +173,11 @@
   const githubRequestVersions = new Map<string, number>();
   const githubRequests = new Set<AbortController>();
   const executionCache = createExecutionClientCache();
+  let backlogSession = $state.raw(new BacklogSession());
+  function invalidateBacklog(resetFilters = false) {
+    // Retire pending reads along with the old revision. They can only update their original session.
+    backlogSession = resetFilters ? new BacklogSession() : backlogSession.withoutSnapshot();
+  }
   let executionCacheVersion = $state(0);
 
   function invalidateExecutionCache(projectId: string | undefined = project?.projectId) {
@@ -585,6 +591,7 @@
       }
       selectedId = nextSelection;
       revision = body.revision;
+      invalidateBacklog(command.type === 'set-github-config' || command.type === 'clear-github-config');
       status = 'saved';
       error = '';
       if (onApplied) onApplied(nextSelection);
@@ -744,6 +751,7 @@
         }
       };
       invalidateExecutionCache(response.project.projectId);
+      invalidateBacklog();
       status = 'saved';
       error = '';
       return true;
@@ -1154,9 +1162,10 @@
       </section>
     </main>
   {:else if !readOnly && hasBacklog && application?.backlog && project.github && workspace !== 'plan' && workspace !== 'execution'}
-    {#key project.github.projectId + revision}
+    {#key backlogSession}
       <BacklogWorkspace
         api={application.backlog}
+        session={backlogSession}
         view={workspace}
         people={project.people ?? []}
         target={project.github.activeFixVersion}
@@ -1172,6 +1181,7 @@
       {today}
       cache={executionCache}
       cacheVersion={executionCacheVersion}
+      onBoardChanged={() => invalidateBacklog()}
       onOpenGitHubSettings={() => (githubSettingsOpen = true)}
       onOpenReconcile={() => (githubReconcileOpen = true)}
       onJumpToPlanItem={jumpToPlanItem}
@@ -1683,7 +1693,10 @@
     disabled={inFlight}
     onCommand={(command: WbsCommand, selection?: string) => execute(command, selection ?? selectedId, false)}
     onSelectItem={selectPredecessor}
-    onGitHubMutated={() => invalidateExecutionCache()}
+    onGitHubMutated={() => {
+      invalidateExecutionCache();
+      invalidateBacklog();
+    }}
     onClose={closeGitHubReconcile}
   />
 {/if}

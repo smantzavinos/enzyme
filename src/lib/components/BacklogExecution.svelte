@@ -17,8 +17,11 @@
   import Chip from './ui/Chip.svelte';
   import { panelClass } from './ui/styles';
   import BacklogCard from './BacklogCard.svelte';
-  let { ctx }: { ctx: BacklogContext } = $props();
-  let lens = $state('By Person');
+  let {
+    ctx,
+    lens = $bindable(),
+    mergeHours = $bindable()
+  }: { ctx: BacklogContext; lens: string; mergeHours: number } = $props();
   const pipeline = $derived(effort(ctx.open));
   const bots = $derived(pipeline.bots.filter((x) => flow.includes(x.status ?? '')));
   const running = $derived(ctx.open.filter((x) => activeStages.includes(x.status ?? '') || x.status === 'Your turn'));
@@ -77,7 +80,7 @@
   {#if lens !== 'Recently merged'}<Chip tone="warning">{ctx.work.filter(stale).length} over 3d in review</Chip>{/if}
 </div>
 {#if lens === 'Recently merged'}
-  <BacklogMerges {ctx} />
+  <BacklogMerges {ctx} bind:hours={mergeHours} />
 {:else if lens === 'Bots'}
   <div class={[panelClass, 'grid grid-cols-2 divide-x sm:grid-cols-5']}>
     {#each stats as stat (stat[0])}<div class="p-3">

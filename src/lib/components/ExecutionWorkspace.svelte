@@ -62,6 +62,7 @@
     today,
     cache,
     cacheVersion = 0,
+    onBoardChanged,
     onOpenGitHubSettings,
     onOpenReconcile,
     onJumpToPlanItem
@@ -71,6 +72,7 @@
     today: string;
     cache?: ExecutionClientCache;
     cacheVersion?: number;
+    onBoardChanged?: () => void;
     onOpenGitHubSettings: () => void;
     onOpenReconcile: () => void;
     onJumpToPlanItem: (itemId: string) => void;
@@ -159,6 +161,7 @@
       }
       if (options?.forceRefresh) {
         cache?.invalidateSnapshots(project.projectId);
+        onBoardChanged?.();
       }
       cache?.setExecutionSnapshot(project.projectId, selectionKey, response);
       snapshot = response;
@@ -426,6 +429,7 @@
       items: snapshot.items.map((entry) => (entry.issue.key === updated.key ? { ...entry, issue: updated } : entry))
     };
     cache?.patchIssue(project.projectId, updated);
+    onBoardChanged?.();
   }
 
   async function handleStatusChange(entry: GitHubExecutionItem, nextOptionId: string, selectEl?: HTMLSelectElement) {

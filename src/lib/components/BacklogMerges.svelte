@@ -8,8 +8,7 @@
   import Chip from './ui/Chip.svelte';
   import PrState from './PrState.svelte';
 
-  let { ctx }: { ctx: BacklogContext } = $props();
-  let hours = $state(24);
+  let { ctx, hours = $bindable() }: { ctx: BacklogContext; hours: number } = $props();
   let now = $state(Date.now());
   onMount(() => {
     const timer = setInterval(() => (now = Date.now()), 60000);

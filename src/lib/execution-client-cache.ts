@@ -41,7 +41,7 @@ export interface CachedSnapshotEntry<T> {
   fresh: boolean;
 }
 
-const DEFAULT_CLIENT_FRESH_TTL_MS = 2 * 60_000;
+export const DEFAULT_CLIENT_FRESH_TTL_MS = 2 * 60_000;
 
 export function buildGitHubConfigFingerprint(github: ProjectGitHubConfig | undefined): string {
   if (!github) return '';

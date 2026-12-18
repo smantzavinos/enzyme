@@ -12,10 +12,10 @@
     type BacklogApplication,
     type BacklogContext,
     type BacklogView,
-    type Board,
     type Card
   } from '$lib/backlog';
   import type { Person } from '$lib/wbs';
+  import type { BacklogSession } from '$lib/backlog-session.svelte';
   import {
     collectAvailableFixVersions,
     filterMetadataByFixVersions,
@@ -34,6 +34,7 @@
   import BacklogInspector from './BacklogInspector.svelte';
   let {
     api,
+    session,
     view,
     people,
     target,
@@ -42,6 +43,7 @@
     invalidate
   }: {
     api: BacklogApplication;
+    session: BacklogSession;
     view: BacklogView;
     people: Person[];
     target: string;
@@ -49,18 +51,16 @@
     title: string;
     invalidate: () => void;
   } = $props();
-  let board = $state.raw<Board>(),
-    busy = $state(false),
-    error = $state(''),
-    notice = $state(''),
-    selected = $state(''),
-    person = $state(''),
-    selection = $state<string[]>(),
+  const board = $derived(session.board),
+    busy = $derived(session.busy),
+    error = $derived(session.error),
+    notice = $derived(session.notice);
+  let selected = $state(''),
     popover = $state(false);
   const roster = $derived(
     new Map(people.flatMap((p) => (p.githubHandle ? [[p.githubHandle.toLowerCase(), p.name] as const] : [])))
   );
-  const selectedVersions = $derived(selection ?? [view === 'Roadmap' ? target : GITHUB_FIX_VERSION_ALL]);
+  const selectedVersions = $derived(session.selection ?? [view === 'Roadmap' ? target : GITHUB_FIX_VERSION_ALL]);
   const allVersions = $derived(selectedVersions.includes(GITHUB_FIX_VERSION_ALL));
   const release = $derived(
     allVersions
@@ -82,6 +82,7 @@
       )
     )
   ]);
+  const person = $derived(session.person || board?.viewer || handles[0] || '');
   const versions = $derived(collectAvailableFixVersions(fixVersionField?.options ?? [], cards, target));
   const anomalies = $derived(open.filter(hygiene));
   const ctx = $derived<BacklogContext | undefined>(
@@ -110,39 +111,17 @@
   const milestone = $derived(allVersions ? target : selectedVersions.length === 1 ? release : '');
   const due = $derived(Date.parse(board?.dates[milestone] ?? ''));
   const days = $derived(Math.ceil((due - Date.now()) / 86400000));
-  async function run(save?: () => Promise<void>) {
-    if (busy) return;
-    busy = true;
-    error = '';
-    notice = '';
-    let saved = false;
-    try {
-      if (save) {
-        await save();
-        saved = true;
-        selected = '';
-        notice = 'Sent to GitHub.';
-      }
-      const snapshot = await api.load();
-      board = snapshot;
-      if (!person) person = snapshot.viewer || handles[0] || '';
-    } catch (e) {
-      error =
-        (saved ? 'Saved, but refresh failed. ' : '') + (e instanceof Error ? e.message : 'Could not load backlog.');
-    } finally {
-      if (save) invalidate();
-      busy = false;
-    }
-  }
-  function change(x: Card, action: Action, value = '') {
-    const revision = board?.revision ?? '';
-    return run(() => api.change({ action, value, id: x.id, stamp: x.stamp, revision }));
+  async function change(x: Card, action: Action, value = '') {
+    if (busy || !board) return;
+    const saved = await session.refresh(api, { action, value, id: x.id, stamp: x.stamp, revision: board.revision });
+    if (saved) selected = '';
+    invalidate();
   }
   function assign(x: Card, handle: string) {
     return change(x, 'assign', handle);
   }
   onMount(() => {
-    void run();
+    session.enter(api);
   });
 </script>
 
@@ -159,7 +138,8 @@
       {#if view === 'My Desk' && board}<select
           class={cn(selectClass, 'h-7 w-auto max-w-56 px-2 text-xs')}
           aria-label="View desk for"
-          bind:value={person}
+          value={person}
+          onchange={(event) => (session.person = event.currentTarget.value)}
           >{#each handles as h (h)}<option value={h}>{roster.get(h) ?? h}</option>{/each}</select
         >{/if}
       {#if board}<ExecutionFixVersionFilter
@@ -167,7 +147,7 @@
           availableFixVersions={versions}
           selectedFixVersions={selectedVersions}
           onChange={(next: string[]) => {
-            selection = next;
+            session.selection = next;
           }}
         />{/if}
       {#if milestone && (allVersions || Number.isFinite(days))}<Chip tone="primary"
@@ -196,7 +176,7 @@
                 >{:else}<p class="p-3">No anomalies.</p>{/each}
             </div>{/if}{/if}
       </div>
-      <Button size="sm" disabled={busy} onclick={() => run()}
+      <Button size="sm" disabled={busy} onclick={() => session.refresh(api)}
         ><RefreshCw class={busy ? 'size-3.5 animate-spin' : 'size-3.5'} />{busy ? 'Syncing…' : 'Refresh'}</Button
       >
     </div>
@@ -206,6 +186,8 @@
     {#if ctx}
       {#if view === 'My Desk'}<BacklogDesk {ctx} {person} />{:else if view === 'Execution'}<BacklogExecution
           {ctx}
+          bind:lens={session.lens}
+          bind:mergeHours={session.mergeHours}
         />{:else if view === 'Plan'}<BacklogPlan {ctx} {assign} />{:else}{#key selectedVersions}<BacklogRoadmap
             {ctx}
             {release}

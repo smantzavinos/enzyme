@@ -540,3 +540,67 @@ test('Spine filters across views, moves an active issue and lists recent merges 
   await card.click();
   await expect(page.getByRole('combobox', { name: 'Fix version for acme/platform#10' })).toHaveValue('v2.5');
 });
+
+test('Spine reuses pending and fresh reads across WBS, refreshes on demand, expiry and queue edits', async ({
+  page
+}) => {
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
+  Object.assign(mockState, createDefaultMockGitHubState(new Date(now).toISOString()));
+  const click = async (name: string) => page.getByRole('button', { name, exact: true }).click();
+  const ready = page.getByRole('button', { name: 'Refresh', exact: true });
+  const reads: string[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/github/backlog?*', async (route) => {
+    reads.push(route.request().url());
+    await pending;
+    await route.continue();
+  });
+  await openSpine(page, 'spine-cache.json');
+  await expect.poll(() => reads.length).toBe(1);
+  await click('WBS');
+  await click('My Desk');
+  release();
+  await expect(ready).toBeEnabled();
+  const desk = page.getByRole('combobox', { name: 'View desk for' });
+  await desk.selectOption('grace');
+  await page.getByText('Fix Version: All').click();
+  await click('Default (v2.4)');
+  await click('Execution');
+  await click('Recently merged');
+  const window = page.getByRole('combobox', { name: 'Merge window' });
+  await window.selectOption('72');
+  await click('WBS');
+  await click('Execution');
+  await expect(window).toHaveValue('72');
+  await expect(page.getByText('Fix Version: v2.4')).toBeVisible();
+  await click('My Desk');
+  await expect(desk).toHaveValue('grace');
+  await expect(ready).toBeEnabled();
+  expect(reads).toHaveLength(1);
+
+  await ready.click();
+  await expect(ready).toBeEnabled();
+  expect(reads).toHaveLength(2);
+  await click('WBS');
+  await page.clock.setFixedTime(now + 125000);
+  await click('Plan');
+  await expect(ready).toBeEnabled();
+  expect(reads).toHaveLength(3);
+
+  await click('Queue & People');
+  const stage = page.getByLabel('Stage for acme/platform#11');
+  await expect(stage).toHaveValue('opt_ready');
+  await click('My Desk');
+  await expect(ready).toBeEnabled();
+  expect(reads).toHaveLength(3);
+  await click('Queue & People');
+  await stage.selectOption('opt_in_progress');
+  await expect(stage).toHaveValue('opt_in_progress');
+  await click('My Desk');
+  await expect(page.getByRole('button', { name: /#11 Billing webhook retry queue/ })).toBeVisible();
+  expect(reads).toHaveLength(4);
+});
