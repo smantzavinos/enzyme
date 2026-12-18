@@ -1160,6 +1160,7 @@
         view={workspace}
         people={project.people ?? []}
         target={project.github.activeFixVersion}
+        fixVersionFieldId={project.github.fixVersionFieldId}
         title={project.github.projectTitle ?? `Project #${project.github.projectNumber}`}
         invalidate={() => invalidateExecutionCache()}
       />

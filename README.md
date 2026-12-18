@@ -86,8 +86,10 @@ See [`docs/requirements/use_cases.md`](docs/requirements/use_cases.md) for the f
 
 When the configured project is `globusmedical` project #15 or titled `Spine Backlog`, the live app opens **My Desk**. **WBS** and **Queue & People** retain the original editor and execution tools. Other projects keep the original navigation.
 
+Use **Fix Version** to filter all four Spine views by one or more releases, including issues without a version. Roadmap starts on the configured target; the other views start on All. An explicit selection follows you between views. Filtering does not change GitHub or the board-wide bot WIP limit. To move an open issue to a different release, open its inspector and edit **Fix version**.
+
 - **My Desk** defaults to the server token's GitHub viewer. Switching people filters the display; it does **not** change the identity performing writes. Review bot recommendations in the inspector before sending a gate reply.
-- **Execution** groups the team by person or Epic. **Bots** shows the queue and WIP (Bot leaves in progress or review). `Waiting for` is read-only. Heartbeats and sweep counters depend on board fields or reported round information; absent telemetry is not simulated.
+- **Execution** groups the team by person or Epic. **Recently merged** lists distinct PRs linked to matching board issues, including closed issues, by merge time (last 24 hours by default; choose 6 hours to 30 days). **Bots** shows the queue and WIP (Bot leaves in progress or review). `Waiting for` is read-only. Heartbeats and sweep counters depend on board fields or reported round information; absent telemetry is not simulated.
 - **Plan** accepts Inbox issues, edits backlog fields, attaches native sub-issues and commits Ready leaves to Up next. Commit authorizes work; it does not run a bot. The external dispatcher and PR sweep enforce concurrency and loop limits.
 - **Roadmap** counts board leaves by Fix version, including closed issues. Dates come from open tracking-repository milestones with matching titles. Rollups use board-visible descendants; the close action requires GitHub's sub-issue summary to show every child complete.
 

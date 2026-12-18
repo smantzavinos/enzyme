@@ -4,6 +4,7 @@ import {
   parseGitHubProjectSchemaResponse,
   type ProjectGitHubConfig,
   type GitHubIssueOverlay,
+  type GitHubLinkedPullRequest,
   type GitHubProjectField
 } from './github';
 
@@ -22,7 +23,9 @@ export interface BacklogContext {
   open: Card[];
   work: Card[];
   epics: Card[];
-  versions: string[];
+  scoped: Card[];
+  globalWip: number;
+  fixVersionField?: GitHubProjectField;
   handles: string[];
   name: (handle: string) => string;
   busy: boolean;
@@ -36,6 +39,22 @@ export function effort(cards: Card[]) {
     wip: bots.filter((x) => x.status === 'In progress' || x.status === 'In review').length,
     waits: bots.filter((x) => x.status === 'Your turn').length
   };
+}
+export function recentMerges(cards: Card[], now: number, hours: number) {
+  const since = now - hours * 3600000;
+  const merges = new Map<string, { pr: GitHubLinkedPullRequest; merged: number; issues: Card[] }>();
+  for (const issue of cards) {
+    for (const pr of issue.pullRequests) {
+      if (pr.state !== 'merged' || !pr.mergedAt) continue;
+      const merged = Date.parse(pr.mergedAt);
+      if (!Number.isFinite(merged) || merged < since || merged > now) continue;
+      const key = formatGitHubIssueRef(pr);
+      const existing = merges.get(key);
+      if (existing) existing.issues.push(issue);
+      else merges.set(key, { pr, merged, issues: [issue] });
+    }
+  }
+  return [...merges.values()].sort((a, b) => b.merged - a.merged);
 }
 export function prUrl(repo: string, number: number) {
   return `https://github.com/${repo}/pull/${number}`;
@@ -179,7 +198,6 @@ export const complete = (x: Card) => x.state === 'closed' || x.status === 'Done'
 export const canClose = (x: Card) => isEpic(x) && !complete(x) && x.childCount > 0 && x.childCount === x.closedChildren;
 export const blocked = (x: Card) => !bot(x) && x.status === 'In progress' && x.labels.includes('blocked');
 export const stale = (x: Card) => x.status === 'In review' && (x.dwellHours ?? 0) > 72;
-export const version = (x: Card) => x.fixVersion || 'Unscheduled';
 export function waiting(x: Card) {
   if (blocked(x)) return 'Blocked';
   if (!bot(x) || x.status !== 'Your turn') return '';
@@ -203,7 +221,8 @@ export function hygiene(x: Card) {
     ? 'In review with draft PRs only'
     : '';
 }
-export function hierarchy(cards: Card[]) {
+/** Keep cross-release ancestors navigable while measuring progress on visible leaves only. */
+export function hierarchy(cards: Card[], scope = cards) {
   const index = new Map(cards.map((x) => [x.id, x]));
   const groups = new Map<string, Card[]>();
   for (const x of cards) {
@@ -224,7 +243,7 @@ export function hierarchy(cards: Card[]) {
   }
   const epic = (x: Card) => ancestors(x).find(isEpic);
   const children = (x: Card) => groups.get(x.id) ?? [];
-  const leaves = (x: Card) => cards.filter((c) => !container(c) && ancestors(c).includes(x));
+  const leaves = (x: Card) => scope.filter((c) => !container(c) && ancestors(c).includes(x));
   return { index, ancestors, children, epic, leaves };
 }
 export const percent = (cards: Card[]) =>
@@ -288,6 +307,8 @@ export function allowed(x: Card, a: Action, value = '') {
     case 'fix':
     case 'pause':
       return !devbotRestriction(x, value);
+    case 'Fix version':
+      return !!value.trim();
     case 'Driver':
       return s === 'Backlog' && leaf && ['Human', 'Bot'].includes(value);
     case 'Bot approvals':

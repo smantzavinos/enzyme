@@ -124,6 +124,22 @@ function deps(): GitHubServiceDependencies {
 }
 
 describe('Spine backlog', () => {
+  it('rejects release edits on completed issues and stale release assignments', async () => {
+    const [active, closed] = state.issues;
+    closed.state = 'CLOSED';
+    const { cards, revision } = parseBoard(await loadBacklog('plan.json', deps()));
+    const changeVersion = (index: number) =>
+      changeBacklog(
+        'plan.json',
+        { action: 'Fix version', value: 'v2.5', revision, id: cards[index].id, stamp: cards[index].stamp },
+        deps()
+      );
+    expect(await changeVersion(1)).toMatchObject({ ok: false, error: { code: 'operation-rejected' } });
+    expect(closed.fixVersionOptionId).toBe('fv_2_4');
+    active.fixVersionOptionId = undefined;
+    expect(await changeVersion(0)).toMatchObject({ ok: false, error: { code: 'revision-conflict' } });
+    expect(active.fixVersionOptionId).toBeUndefined();
+  });
   it('allows explicit assistance on a referenced PR without claiming it and rechecks the live link and pause label', async () => {
     const issue = state.issues[0];
     const reference = {

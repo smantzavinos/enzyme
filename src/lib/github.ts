@@ -28,6 +28,51 @@ export function normalizeFixVersionSelection(raw: readonly string[] | undefined,
   return result.length > 0 ? result : [defaultFixVersion];
 }
 
+export function filterMetadataByFixVersions<T extends { fixVersion?: string }>(
+  metadata: readonly T[],
+  selectedFixVersions: readonly string[]
+): T[] {
+  if (selectedFixVersions.includes(GITHUB_FIX_VERSION_ALL)) return [...metadata];
+  const includeNone = selectedFixVersions.includes(GITHUB_FIX_VERSION_NONE);
+  const wantedLower = new Set(
+    selectedFixVersions.filter((entry) => entry !== GITHUB_FIX_VERSION_NONE).map((entry) => entry.toLowerCase())
+  );
+  return metadata.filter((item) => {
+    const value = item.fixVersion?.trim();
+    return value ? wantedLower.has(value.toLowerCase()) : includeNone;
+  });
+}
+
+export function collectAvailableFixVersions(
+  schemaOptions: readonly GitHubSingleSelectOption[],
+  metadata: readonly { fixVersion?: string }[],
+  activeFixVersion: string
+): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  const push = (value: string | undefined) => {
+    const trimmed = value?.trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    ordered.push(trimmed);
+  };
+  for (const option of schemaOptions) push(option.name);
+  push(activeFixVersion);
+  const extras: string[] = [];
+  for (const item of metadata) {
+    const trimmed = item.fixVersion?.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    extras.push(trimmed);
+  }
+  extras.sort((a, b) => a.localeCompare(b));
+  return [...ordered, ...extras];
+}
+
 export interface GitHubIssueReference {
   repo: string;
   number: number;

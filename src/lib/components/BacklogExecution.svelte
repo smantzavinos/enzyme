@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Bot, Activity } from '@lucide/svelte';
+  import { Bot, Activity, GitMerge } from '@lucide/svelte';
+  import BacklogMerges from './BacklogMerges.svelte';
   import {
     activeStages,
     flow,
@@ -47,7 +48,7 @@
     return Number.isFinite(t) ? `${Math.max(0, Math.floor((Date.now() - t) / 60000))}m ago` : 'Not reported';
   }
   const stats = $derived([
-    ['Bot WIP', `${pipeline.wip}/2`],
+    ['Board bot WIP', `${ctx.globalWip}/2`],
     ['Up next', `${bots.filter((x) => x.status === 'Up next').length} queued`],
     ['Your turn', pipeline.waits],
     ['Ready pool', bots.filter((x) => x.status === 'Ready').length],
@@ -62,18 +63,22 @@
 </script>
 
 <div class="flex flex-wrap items-center gap-2">
-  <div class="inline-flex rounded-lg border bg-surface-muted p-0.5">
-    {#each ['By Person', 'Bots', 'By Epic'] as title (title)}<Button
+  <div class="inline-flex flex-wrap rounded-lg border bg-surface-muted p-0.5">
+    {#each ['By Person', 'Bots', 'By Epic', 'Recently merged'] as title (title)}<Button
         size="sm"
         variant={lens === title ? 'primary' : 'ghost'}
         aria-pressed={lens === title}
         onclick={() => (lens = title)}
-        >{#if title === 'Bots'}<Bot class="size-4" />{/if}{title}</Button
+        >{#if title === 'Bots'}<Bot class="size-4" />{:else if title === 'Recently merged'}<GitMerge
+            class="size-4"
+          />{/if}{title}</Button
       >{/each}
   </div>
-  <Chip tone="warning">{ctx.work.filter(stale).length} over 3d in review</Chip>
+  {#if lens !== 'Recently merged'}<Chip tone="warning">{ctx.work.filter(stale).length} over 3d in review</Chip>{/if}
 </div>
-{#if lens === 'Bots'}
+{#if lens === 'Recently merged'}
+  <BacklogMerges {ctx} />
+{:else if lens === 'Bots'}
   <div class={[panelClass, 'grid grid-cols-2 divide-x sm:grid-cols-5']}>
     {#each stats as stat (stat[0])}<div class="p-3">
         <p class="text-muted-foreground">{stat[0]}</p>
@@ -81,7 +86,7 @@
       </div>{/each}
   </div>
   <div class="flex flex-wrap items-center gap-2 text-muted-foreground">
-    <Activity class="size-4" />Bot leaves only · WIP counts In progress and In review.
+    <Activity class="size-4" />Bot leaves only · WIP counts In progress and In review across all versions.
     <span class="ml-auto">Take over → Human + fix-bot:paused</span>
   </div>
   <div class="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
@@ -131,7 +136,7 @@
           <div class="flex flex-col items-start gap-2 p-3">
             {#if pipelineLane}<Button size="sm" variant="link" class="px-0" onclick={() => (lens = 'Bots')}
                 ><Bot class="size-4" />{g.name}</Button
-              ><Chip tone="primary">WIP {pipeline.wip}/2</Chip>{:else if byEpic && epic}<button
+              ><Chip tone="primary">Board WIP {ctx.globalWip}/2</Chip>{:else if byEpic && epic}<button
                 class="cursor-pointer text-left font-semibold hover:text-primary"
                 onclick={() => ctx.inspect(epic)}>{g.name}</button
               ><Chip tone={late || blockers || waiting.length === g.items.length ? 'warning' : 'success'}

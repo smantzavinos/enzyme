@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import {
   createDefaultMockGitHubState,
   startMockGitHubHttpServer,
@@ -356,11 +356,16 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
     url: 'https://github.com/acme/billing-svc/pull/20',
     title: 'Previous invoice design'
   });
-  mockState.statusOptions = state.statusOptions.map((o) => ({
+  await openSpine(page, 'spine.json');
+  await checkSpineCommit(page, child.title, epic.title);
+});
+
+async function openSpine(page: Page, filename: string) {
+  const state = mockState;
+  state.statusOptions = state.statusOptions.map((o) => ({
     ...o,
     name: o.name.replace('Up Next', 'Up next').replace('In Progress', 'In progress')
   }));
-  const filename = 'spine.json';
   const url = `${appBaseUrl}/api/project?project=${filename}`;
   await page.request.post(`${appBaseUrl}/api/projects`, { data: { operation: 'create', filename, title: 'Spine' } });
   const loaded = record(await (await page.request.get(url)).json());
@@ -383,6 +388,9 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   });
   expect(saved.ok()).toBeTruthy();
   await page.goto(`${appBaseUrl}/?project=${filename}`);
+}
+
+async function checkSpineCommit(page: Page, childTitle: string, epicTitle: string) {
   const click = async (name: string) => page.getByRole('button', { name, exact: true }).click();
   await click('Plan');
   mockState.failNextMutation = 'Project is read-only';
@@ -398,7 +406,7 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   await click('Bots');
   await expect(page.getByText('0/2')).toBeVisible();
   await click('By Epic');
-  await expect(page.getByText(child.title, { exact: false })).toBeVisible();
+  await expect(page.getByText(childTitle, { exact: false })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Draft billing-svc #19' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Merged auth-svc #41' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Closed billing-svc #20' })).toBeVisible();
@@ -447,7 +455,7 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   await page.getByRole('button', { name: /Billing webhook retry queue/ }).click();
   const drawer = page.getByRole('dialog');
   await expect(drawer).toContainText('In progress');
-  await expect(drawer).toContainText(epic.title);
+  await expect(drawer).toContainText(epicTitle);
   const pr = (name: string) => drawer.getByRole('article', { name });
   await expect(pr('acme/auth-svc#41').getByText('Merged', { exact: true })).toBeVisible();
   await expect(pr('acme/billing-svc#20').getByText('Closed', { exact: true })).toBeVisible();
@@ -472,4 +480,63 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
   await expect(pending).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(drawer).toHaveCount(0);
+}
+
+test('Spine filters across views, moves an active issue and lists recent merges once even after issue closure', async ({
+  page
+}) => {
+  Object.assign(mockState, createDefaultMockGitHubState(new Date().toISOString()));
+  const [active, related, closed] = mockState.issues;
+  active.statusOptionId = 'opt_in_progress';
+  mockState.fixVersionFieldName = 'Target release';
+  const recent = active.pullRequests[0];
+  related.pullRequests.push({ ...recent, referenceOnly: true });
+  closed.state = 'CLOSED';
+  closed.statusOptionId = 'opt_done';
+  closed.pullRequests.push({
+    ...recent,
+    referenceOnly: true,
+    number: 42,
+    nodeId: 'PR_auth_42',
+    title: 'Previous merge',
+    url: 'https://github.com/acme/auth-svc/pull/42',
+    mergedAt: new Date(Date.now() - 36 * 3600000).toISOString()
+  });
+  await openSpine(page, 'spine-versions.json');
+  const click = async (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await click('Execution');
+  await page.getByText('Fix Version: All').click();
+  await click('Default (v2.4)');
+  const card = page.getByRole('button', { name: /#10 Unified SSO authentication/ });
+  await card.click();
+  await page.getByRole('combobox', { name: 'Fix version for acme/platform#10' }).selectOption('v2.5');
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await click('My Desk');
+  await expect(page.getByText('Fix Version: v2.4')).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await click('Execution');
+  await click('Recently merged');
+  const merges = page.getByRole('region', { name: 'Recently merged' });
+  await expect(merges.getByRole('article')).toHaveCount(1);
+  await expect(merges).toContainText(related.title);
+  await expect(merges).not.toContainText(active.title);
+  await page.getByText('Fix Version: v2.4').click();
+  await page.getByRole('checkbox', { name: 'v2.5' }).check();
+  await page.keyboard.press('Escape');
+  await expect(merges).toContainText(active.title);
+  await expect(merges.getByRole('article')).toHaveCount(1);
+  const window = merges.getByRole('combobox', { name: 'Merge window' });
+  await expect(window).toHaveValue('24');
+  await window.selectOption('72');
+  await expect(merges.getByRole('article')).toHaveCount(2);
+  await expect(merges.getByRole('article').last()).toContainText('Previous merge');
+  await merges.getByRole('button', { name: /Legacy audit export cleanup/ }).click();
+  await expect(page.getByRole('dialog')).toContainText('Done');
+  await expect(page.getByRole('dialog').getByRole('combobox')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await click('Execution');
+  await card.click();
+  await expect(page.getByRole('combobox', { name: 'Fix version for acme/platform#10' })).toHaveValue('v2.5');
 });

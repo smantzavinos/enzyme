@@ -71,18 +71,24 @@ export async function loadBacklog(
       client.listProjectItemsMetadata(config.projectId, config.fixVersionFieldId, true),
       client.backlogContext(config.trackingRepo)
     ]);
-    // Only open cards need history and live PR checks. Keep closed leaves in the denominator.
-    const { items } = await hydrateMatchingItemsCached(
-      client,
-      cache,
-      cacheScope,
-      config.projectId,
-      raw.filter((i) => i.state === 'open'),
-      now,
-      now,
-      true
-    );
-    const byId = new Map(items.map((i) => [i.issueNodeId, i]));
+    // Closed issues can still have recent merges. Load their links without the live readiness/CI pass.
+    const [{ items }, closed] = await Promise.all([
+      hydrateMatchingItemsCached(
+        client,
+        cache,
+        cacheScope,
+        config.projectId,
+        raw.filter((i) => i.state === 'open'),
+        now,
+        now,
+        true
+      ),
+      client.hydrateProjectItems(
+        config.projectId,
+        raw.filter((i) => i.state === 'closed')
+      )
+    ]);
+    const byId = new Map([...items, ...closed].map((i) => [i.issueNodeId, i]));
     return {
       ok: true,
       revision,

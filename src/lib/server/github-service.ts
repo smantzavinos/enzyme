@@ -3,8 +3,8 @@ import { env } from '$env/dynamic/private';
 import { bot, plain, spineBoard } from '$lib/backlog';
 import {
   DEFAULT_DWELL_THRESHOLD_HOURS,
-  GITHUB_FIX_VERSION_ALL,
-  GITHUB_FIX_VERSION_NONE,
+  collectAvailableFixVersions,
+  filterMetadataByFixVersions,
   deriveActiveNativeTasks,
   formatGitHubIssueRef,
   inferDefaultStatusRoles,
@@ -686,58 +686,6 @@ export async function hydrateMatchingItemsCached(
     oldestFetchedAtMs = prEnriched.oldestPrFetchedAtMs;
   }
   return { items: prEnriched.items, fetchedAtMs: oldestFetchedAtMs };
-}
-
-function filterMetadataByFixVersions(
-  metadata: readonly RawGitHubProjectItem[],
-  selectedFixVersions: readonly string[]
-): RawGitHubProjectItem[] {
-  if (selectedFixVersions.includes(GITHUB_FIX_VERSION_ALL)) {
-    return [...metadata];
-  }
-  const includeNone = selectedFixVersions.includes(GITHUB_FIX_VERSION_NONE);
-  const wantedLower = new Set(
-    selectedFixVersions
-      .filter((entry) => entry !== GITHUB_FIX_VERSION_ALL && entry !== GITHUB_FIX_VERSION_NONE)
-      .map((entry) => entry.toLowerCase())
-  );
-  return metadata.filter((item) => {
-    const value = item.fixVersion?.trim();
-    if (!value) return includeNone;
-    return wantedLower.has(value.toLowerCase());
-  });
-}
-
-function collectAvailableFixVersions(
-  schemaOptions: readonly GitHubSingleSelectOption[],
-  metadata: readonly RawGitHubProjectItem[],
-  activeFixVersion: string
-): string[] {
-  const seen = new Set<string>();
-  const ordered: string[] = [];
-  const push = (value: string | undefined) => {
-    const trimmed = value?.trim();
-    if (!trimmed) return;
-    const lower = trimmed.toLowerCase();
-    if (seen.has(lower)) return;
-    seen.add(lower);
-    ordered.push(trimmed);
-  };
-  for (const option of schemaOptions) {
-    push(option.name);
-  }
-  push(activeFixVersion);
-  const extras: string[] = [];
-  for (const item of metadata) {
-    const trimmed = item.fixVersion?.trim();
-    if (!trimmed) continue;
-    const lower = trimmed.toLowerCase();
-    if (seen.has(lower)) continue;
-    seen.add(lower);
-    extras.push(trimmed);
-  }
-  extras.sort((a, b) => a.localeCompare(b));
-  return [...ordered, ...extras];
 }
 
 async function fetchInScopeProjectItemsCached(

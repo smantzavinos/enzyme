@@ -8,7 +8,6 @@
     container,
     isEpic,
     percent,
-    version,
     type BacklogContext,
     type Card
   } from '$lib/backlog';
@@ -21,11 +20,7 @@
   let expanded = $state<string[]>([]),
     audit = $state(false),
     filter = $state('');
-  const leaves = $derived(
-    ctx.board.cards.filter(
-      (x) => !container(x) && version(x) === release && !['Later', 'Canceled'].includes(x.status ?? '')
-    )
-  );
+  const leaves = $derived(ctx.scoped.filter((x) => !container(x) && !['Later', 'Canceled'].includes(x.status ?? '')));
   const orphans = $derived(leaves.filter((x) => !x.parent && !complete(x)));
   const rows = $derived.by(() => {
     const groups = new Map<string, Card[]>();
@@ -38,7 +33,7 @@
     }
     return groups;
   });
-  const roots = $derived(ctx.epics.filter((e) => rows.has(e.id) || version(e) === release));
+  const roots = $derived(ctx.epics.filter((e) => rows.has(e.id) || ctx.scoped.includes(e)));
   const bars = [
     ['Done', 'bg-success'],
     ['In review', 'bg-primary'],

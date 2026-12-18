@@ -709,8 +709,8 @@ function linkedPrLabels(issue: Record<string, unknown>) {
   return result;
 }
 
-function issueHydrateFragment(backlog: boolean) {
-  const labels = backlog ? PR_LABELS : '';
+function issueHydrateFragment(backlog: boolean, includeLabels: boolean) {
+  const labels = includeLabels ? PR_LABELS : '';
   return `
   id
   closedByPullRequestsReferences(first: ${backlog ? 10 : 5}) {
@@ -1377,7 +1377,10 @@ export class GitHubClient {
       chunks.push(uniqueIds.slice(i, i + HYDRATE_BATCH_SIZE));
     }
 
-    const fragment = issueHydrateFragment(items.some((item) => !!item.backlog));
+    const fragment = issueHydrateFragment(
+      items.some((item) => !!item.backlog),
+      items.some((item) => item.backlog && item.state === 'open')
+    );
     const hydratedById = new Map<string, Record<string, unknown>>();
     const batchResults = await mapConcurrent(chunks, 3, async (ids) => {
       const data = await this.graphql(

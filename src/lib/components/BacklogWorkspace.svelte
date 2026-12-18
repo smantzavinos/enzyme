@@ -3,12 +3,11 @@
   import { AlertTriangle, CalendarDays, RefreshCw } from '@lucide/svelte';
   import {
     activeStages,
-    choices,
+    effort,
     complete,
     hierarchy,
     hygiene,
     isEpic,
-    version,
     type Action,
     type BacklogApplication,
     type BacklogContext,
@@ -17,6 +16,13 @@
     type Card
   } from '$lib/backlog';
   import type { Person } from '$lib/wbs';
+  import {
+    collectAvailableFixVersions,
+    filterMetadataByFixVersions,
+    GITHUB_FIX_VERSION_ALL,
+    GITHUB_FIX_VERSION_NONE
+  } from '$lib/github';
+  import ExecutionFixVersionFilter from './ExecutionFixVersionFilter.svelte';
   import { cn } from '$lib/utils';
   import { selectClass, panelClass } from './ui/styles';
   import Chip from './ui/Chip.svelte';
@@ -31,6 +37,7 @@
     view,
     people,
     target,
+    fixVersionFieldId,
     title,
     invalidate
   }: {
@@ -38,6 +45,7 @@
     view: BacklogView;
     people: Person[];
     target: string;
+    fixVersionFieldId: string;
     title: string;
     invalidate: () => void;
   } = $props();
@@ -47,20 +55,34 @@
     notice = $state(''),
     selected = $state(''),
     person = $state(''),
-    release = $state(''),
+    selection = $state<string[]>(),
     popover = $state(false);
   const roster = $derived(
     new Map(people.flatMap((p) => (p.githubHandle ? [[p.githubHandle.toLowerCase(), p.name] as const] : [])))
   );
+  const selectedVersions = $derived(selection ?? [view === 'Roadmap' ? target : GITHUB_FIX_VERSION_ALL]);
+  const allVersions = $derived(selectedVersions.includes(GITHUB_FIX_VERSION_ALL));
+  const release = $derived(
+    allVersions
+      ? 'All versions'
+      : selectedVersions.length > 2
+        ? `${selectedVersions.length} versions`
+        : selectedVersions.map((v) => (v === GITHUB_FIX_VERSION_NONE ? 'Unscheduled' : v)).join(', ')
+  );
+  const fixVersionField = $derived(board?.fields.find((f) => f.id === fixVersionFieldId));
   const cards = $derived(board?.cards ?? []),
-    open = $derived(cards.filter((x) => !complete(x))),
-    tree = $derived(hierarchy(cards));
+    scoped = $derived(filterMetadataByFixVersions(cards, selectedVersions)),
+    open = $derived(scoped.filter((x) => !complete(x))),
+    globalWip = $derived(effort(cards.filter((x) => !complete(x))).wip),
+    tree = $derived(hierarchy(cards, scoped));
   const handles = $derived([
-    ...new Set([...roster.keys(), ...open.flatMap((x) => x.assignees), board?.viewer ?? ''].filter(Boolean))
+    ...new Set(
+      [...roster.keys(), ...cards.filter((x) => !complete(x)).flatMap((x) => x.assignees), board?.viewer ?? ''].filter(
+        Boolean
+      )
+    )
   ]);
-  const versions = $derived([
-    ...new Set([target, ...choices(board?.fields ?? [], 'Fix version'), ...cards.map(version), 'Unscheduled'])
-  ]);
+  const versions = $derived(collectAvailableFixVersions(fixVersionField?.options ?? [], cards, target));
   const anomalies = $derived(open.filter(hygiene));
   const ctx = $derived<BacklogContext | undefined>(
     board
@@ -71,7 +93,9 @@
           work: open.filter((x) => activeStages.includes(x.status ?? '')),
           epics: cards.filter(isEpic),
           handles,
-          versions,
+          scoped,
+          globalWip,
+          fixVersionField,
           busy,
           name: (h: string) => roster.get(h) ?? h,
           inspect: (x: Card) => {
@@ -83,7 +107,7 @@
       : undefined
   );
   const inspected = $derived(tree.index.get(selected));
-  const milestone = $derived(view === 'Roadmap' ? release : target);
+  const milestone = $derived(allVersions ? target : selectedVersions.length === 1 ? release : '');
   const due = $derived(Date.parse(board?.dates[milestone] ?? ''));
   const days = $derived(Math.ceil((due - Date.now()) / 86400000));
   async function run(save?: () => Promise<void>) {
@@ -102,7 +126,6 @@
       const snapshot = await api.load();
       board = snapshot;
       if (!person) person = snapshot.viewer || handles[0] || '';
-      if (!release) release = target;
     } catch (e) {
       error =
         (saved ? 'Saved, but refresh failed. ' : '') + (e instanceof Error ? e.message : 'Could not load backlog.');
@@ -139,15 +162,17 @@
           bind:value={person}
           >{#each handles as h (h)}<option value={h}>{roster.get(h) ?? h}</option>{/each}</select
         >{/if}
-      {#if view === 'Roadmap'}<select
-          class={cn(selectClass, 'h-7 w-auto px-2 text-xs')}
-          aria-label="Release"
-          bind:value={release}
-          >{#each versions as v (v)}<option value={v}>{v}</option>{/each}</select
-        >{/if}
-      {#if view !== 'Execution' && milestone}<Chip tone="primary"
-          ><CalendarDays class="size-3" />{milestone}{Number.isFinite(days)
-            ? ` · ${Math.abs(days)}d ${days < 0 ? 'overdue' : 'left'}`
+      {#if board}<ExecutionFixVersionFilter
+          activeFixVersion={target}
+          availableFixVersions={versions}
+          selectedFixVersions={selectedVersions}
+          onChange={(next: string[]) => {
+            selection = next;
+          }}
+        />{/if}
+      {#if milestone && (allVersions || Number.isFinite(days))}<Chip tone="primary"
+          ><CalendarDays class="size-3" />{allVersions ? `Target: ${milestone}` : ''}{Number.isFinite(days)
+            ? `${allVersions ? ' · ' : ''}${Math.abs(days)}d ${days < 0 ? 'overdue' : 'left'}`
             : ''}</Chip
         >{/if}
       <div class="relative ml-auto">
@@ -162,7 +187,7 @@
                 'absolute right-0 z-20 mt-2 max-h-80 w-72 max-w-[70vw] divide-y overflow-y-auto shadow-xl'
               ]}
             >
-              <h2 class="p-3 font-semibold">Board hygiene</h2>
+              <h2 class="p-3 font-semibold">{release} hygiene</h2>
               {#each anomalies as x (x.id)}<button
                   class="block w-full cursor-pointer p-3 text-left hover:bg-accent"
                   onclick={() => ctx?.inspect(x)}
@@ -181,7 +206,7 @@
     {#if ctx}
       {#if view === 'My Desk'}<BacklogDesk {ctx} {person} />{:else if view === 'Execution'}<BacklogExecution
           {ctx}
-        />{:else if view === 'Plan'}<BacklogPlan {ctx} {assign} />{:else}{#key release}<BacklogRoadmap
+        />{:else if view === 'Plan'}<BacklogPlan {ctx} {assign} />{:else}{#key selectedVersions}<BacklogRoadmap
             {ctx}
             {release}
           />{/key}{/if}

@@ -22,6 +22,7 @@
   import Chip from './ui/Chip.svelte';
   import { textareaClass } from './ui/styles';
   import BacklogAttach from './BacklogAttach.svelte';
+  import BacklogField from './BacklogField.svelte';
   let { ctx, x, close, error }: { ctx: BacklogContext; x: Card; close: () => void; error: string } = $props();
   let draft = $state('');
 </script>
@@ -64,7 +65,9 @@
         >
         {#each shaping as field (field)}{#if field !== 'Bot approvals' || bot(x)}<span class="text-muted-foreground"
               >{field}</span
-            ><span>{fieldValue(x, field) || '—'}</span>{/if}{/each}
+            >{#if field === 'Fix version'}<BacklogField {ctx} {x} {field} />{:else}<span
+                >{fieldValue(x, field) || '—'}</span
+              >{/if}{/if}{/each}
         {#if bot(x)}<span class="text-muted-foreground">Stage</span><span>{x.fields.Stage || '—'}</span>{/if}
         {#if waiting(x)}<span class="text-muted-foreground">Waiting for</span><span>{waiting(x)}</span>{/if}
         {#if x.labels.length}<span class="text-muted-foreground">Labels</span><span>{x.labels.join(' · ')}</span>{/if}
