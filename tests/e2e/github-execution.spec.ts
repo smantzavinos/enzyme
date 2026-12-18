@@ -406,6 +406,27 @@ test('Spine commit survives reload, appears on the owner desk and can be inspect
     'href',
     'https://github.com/acme/ui-web/pull/88'
   );
+  const viewport = page.viewportSize();
+  const rows = page.getByRole('list', { name: 'Pull requests' }).getByRole('listitem');
+  await expect(rows).toHaveCount(4);
+  for (const width of [1440, 700]) {
+    await page.setViewportSize({ width, height: 900 });
+    const metadata = await page.getByText(/Epic #10 · v2.4/).boundingBox();
+    const layout = await rows.evaluateAll((items) =>
+      items.map((item) => {
+        const { left, top, right } = item.getBoundingClientRect();
+        return { left, top, right, fits: item.scrollWidth <= item.clientWidth };
+      })
+    );
+    if (!metadata) throw new Error('Missing execution card details');
+    expect(layout[0].top).toBeGreaterThanOrEqual(metadata.y + metadata.height);
+    for (const row of layout) {
+      expect(row.left).toEqual(metadata.x);
+      expect(row.right).toEqual(layout[0].right);
+      expect(row.fits).toBe(true);
+    }
+  }
+  if (viewport) await page.setViewportSize(viewport);
   const failingCI = page.getByRole('button', { name: /CI failing.*ui-web#88/ });
   await expect(failingCI).toHaveText('CI 3/5');
   await failingCI.hover();
